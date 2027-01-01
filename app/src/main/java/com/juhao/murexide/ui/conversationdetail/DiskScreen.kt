@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -69,6 +70,7 @@ import com.juhao.murexide.ui.components.AppLoadingIndicator
 import com.juhao.murexide.ui.components.EmptyPlaceholder
 import com.juhao.murexide.ui.components.ExpressiveDropdownMenu
 import com.juhao.murexide.ui.components.StyledScaffold
+import com.juhao.murexide.ui.components.rememberSyncedTextFieldState
 import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.ui.icons.AutoMirroredIcon
 import com.juhao.murexide.utils.FileDownloader
@@ -415,15 +417,15 @@ fun DiskScreen(
 
     if (showCreateDialog) {
         var name by remember { mutableStateOf("") }
+        val nameState = rememberSyncedTextFieldState(name) { name = it }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("新建文件夹") },
             text = {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
+                    state = nameState,
                     label = { Text("名称") },
-                    singleLine = true
+                    lineLimits = TextFieldLineLimits.SingleLine
                 )
             },
             confirmButton = {
@@ -445,14 +447,14 @@ fun DiskScreen(
 
     renameTarget?.let { target ->
         var name by remember(target.id) { mutableStateOf(target.name) }
+        val nameState = rememberSyncedTextFieldState(name) { name = it }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             title = { Text(if (target.isFolder) "重命名文件夹" else "重命名文件") },
             text = {
                 OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true
+                    state = nameState,
+                    lineLimits = TextFieldLineLimits.SingleLine
                 )
             },
             confirmButton = {

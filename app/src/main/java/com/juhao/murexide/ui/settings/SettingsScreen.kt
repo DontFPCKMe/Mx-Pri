@@ -125,6 +125,7 @@ fun SettingsScreen(
                 9 -> SplitFileControl(highlightId, contentPadding = padding)
                 11 -> FontControl(highlightId, contentPadding = padding)
                 12 -> TextDisplayControl(highlightId, contentPadding = padding)
+                13 -> SpeechToTextControl(highlightId, contentPadding = padding)
                 2 -> BubbleControl(highlightId, contentPadding = padding)
                 3 -> ActionControl(highlightId, contentPadding = padding)
                 4 -> UpdateControl(highlightId, contentPadding = padding)
@@ -354,6 +355,16 @@ private fun SettingsHomeScreen(
                     isTop = true,
                     isBottom = false,
                     onClick = { onOpenPage(3) }
+                )
+            }
+            item {
+                SettingsItem(
+                    icon = AppIcons.GraphicEq,
+                    title = "语音转文字",
+                    subtitle = "配置自定义语音识别 API 接口、密钥与模型",
+                    isTop = false,
+                    isBottom = false,
+                    onClick = { onOpenPage(13) }
                 )
             }
             item {

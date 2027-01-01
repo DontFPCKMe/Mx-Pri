@@ -147,14 +147,14 @@ fun InstructionPanel(
         }
 
         if (isLoading && bots.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 AppLoadingIndicator(modifier = Modifier.size(24.dp))
             }
             return@Column
         }
 
         if (bots.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 Text(
                     text = "暂无指令",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

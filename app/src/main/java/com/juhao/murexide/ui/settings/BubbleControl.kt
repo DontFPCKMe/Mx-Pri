@@ -183,14 +183,26 @@ fun BubbleControl(
                             }
                         }
                         Spacer(modifier = Modifier.height(4.dp))
-                        Slider(
+                        val cornerRadiusState = rememberSliderState(
                             value = bubbleCornerRadius,
-                            onValueChange = { bubbleCornerRadius = it },
+                            steps = 23,
+                            trackRange = 0f..24f,
                             onValueChangeFinished = {
                                 scope.launch { settingsStorage.setBubbleCornerRadius(bubbleCornerRadius) }
-                            },
-                            valueRange = 0f..24f,
-                            steps = 23,
+                            }
+                        )
+                        LaunchedEffect(cornerRadiusState.value) {
+                            if (bubbleCornerRadius != cornerRadiusState.value) {
+                                bubbleCornerRadius = cornerRadiusState.value
+                            }
+                        }
+                        LaunchedEffect(bubbleCornerRadius) {
+                            if (cornerRadiusState.value != bubbleCornerRadius) {
+                                cornerRadiusState.value = bubbleCornerRadius
+                            }
+                        }
+                        Slider(
+                            state = cornerRadiusState,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(
@@ -245,13 +257,25 @@ fun BubbleControl(
                             }
                         }
                         Spacer(modifier = Modifier.height(4.dp))
-                        Slider(
+                        val opacityState = rememberSliderState(
                             value = bubbleOpacity,
-                            onValueChange = { bubbleOpacity = it },
+                            trackRange = 0.4f..1f,
                             onValueChangeFinished = {
                                 scope.launch { settingsStorage.setBubbleOpacity(bubbleOpacity) }
-                            },
-                            valueRange = 0.4f..1f,
+                            }
+                        )
+                        LaunchedEffect(opacityState.value) {
+                            if (bubbleOpacity != opacityState.value) {
+                                bubbleOpacity = opacityState.value
+                            }
+                        }
+                        LaunchedEffect(bubbleOpacity) {
+                            if (opacityState.value != bubbleOpacity) {
+                                opacityState.value = bubbleOpacity
+                            }
+                        }
+                        Slider(
+                            state = opacityState,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(

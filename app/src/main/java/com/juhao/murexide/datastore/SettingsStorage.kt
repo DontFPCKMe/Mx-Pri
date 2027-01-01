@@ -109,6 +109,13 @@ class SettingsStorage(private val context: Context) {
         private val CODE_SHOW_DOWNLOAD_BUTTON_KEY = booleanPreferencesKey("code_show_download_button")
         private val CODE_COLLAPSIBLE_ENABLED_KEY = booleanPreferencesKey("code_collapsible_enabled")
         private val CODE_AUTO_COLLAPSE_LINES_KEY = intPreferencesKey("code_auto_collapse_lines")
+        private val STT_API_ENABLED_KEY = booleanPreferencesKey("stt_api_enabled")
+        private val STT_API_URL_KEY = stringPreferencesKey("stt_api_url")
+        private val STT_API_KEY_KEY = stringPreferencesKey("stt_api_key")
+        private val STT_API_MODEL_KEY = stringPreferencesKey("stt_api_model")
+        private val STT_API_LANGUAGE_KEY = stringPreferencesKey("stt_api_language")
+        private val STT_API_PROMPT_KEY = stringPreferencesKey("stt_api_prompt")
+        const val DEFAULT_STT_MODEL = "whisper-1"
     }
 
     internal suspend fun getStartupSettings(): StartupSettings {
@@ -438,5 +445,72 @@ class SettingsStorage(private val context: Context) {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         val bytes = digest.digest(("murexide_app_lock_v1:" + pin).toByteArray())
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    val sttApiEnabledFlow: Flow<Boolean> = dataStore.data
+        .map { it[STT_API_ENABLED_KEY] ?: false }
+        .distinctUntilChanged()
+
+    val sttApiUrlFlow: Flow<String> = dataStore.data
+        .map { it[STT_API_URL_KEY].orEmpty() }
+        .distinctUntilChanged()
+
+    val sttApiKeyFlow: Flow<String> = dataStore.data
+        .map { it[STT_API_KEY_KEY].orEmpty() }
+        .distinctUntilChanged()
+
+    val sttApiModelFlow: Flow<String> = dataStore.data
+        .map { it[STT_API_MODEL_KEY] ?: DEFAULT_STT_MODEL }
+        .distinctUntilChanged()
+
+    val sttApiLanguageFlow: Flow<String> = dataStore.data
+        .map { it[STT_API_LANGUAGE_KEY].orEmpty() }
+        .distinctUntilChanged()
+
+    val sttApiPromptFlow: Flow<String> = dataStore.data
+        .map { it[STT_API_PROMPT_KEY].orEmpty() }
+        .distinctUntilChanged()
+
+    suspend fun getSttApiEnabled(): Boolean = dataStore.data.first()[STT_API_ENABLED_KEY] ?: false
+    suspend fun getSttApiUrl(): String = dataStore.data.first()[STT_API_URL_KEY].orEmpty()
+    suspend fun getSttApiKey(): String = dataStore.data.first()[STT_API_KEY_KEY].orEmpty()
+    suspend fun getSttApiModel(): String = dataStore.data.first()[STT_API_MODEL_KEY] ?: DEFAULT_STT_MODEL
+    suspend fun getSttApiLanguage(): String = dataStore.data.first()[STT_API_LANGUAGE_KEY].orEmpty()
+    suspend fun getSttApiPrompt(): String = dataStore.data.first()[STT_API_PROMPT_KEY].orEmpty()
+
+    suspend fun setSttApiEnabled(enabled: Boolean) {
+        dataStore.edit { it[STT_API_ENABLED_KEY] = enabled }
+    }
+
+    suspend fun setSttApiConfig(
+        url: String,
+        apiKey: String,
+        model: String,
+        language: String,
+        prompt: String
+    ) {
+        val trimmedUrl = url.trim()
+        val trimmedKey = apiKey.trim()
+        val trimmedModel = model.trim()
+        val trimmedLang = language.trim()
+        val trimmedPrompt = prompt.trim()
+        dataStore.edit { prefs ->
+            if (trimmedUrl.isEmpty()) prefs.remove(STT_API_URL_KEY) else prefs[STT_API_URL_KEY] = trimmedUrl
+            if (trimmedKey.isEmpty()) prefs.remove(STT_API_KEY_KEY) else prefs[STT_API_KEY_KEY] = trimmedKey
+            if (trimmedModel.isEmpty()) prefs.remove(STT_API_MODEL_KEY) else prefs[STT_API_MODEL_KEY] = trimmedModel
+            if (trimmedLang.isEmpty()) prefs.remove(STT_API_LANGUAGE_KEY) else prefs[STT_API_LANGUAGE_KEY] = trimmedLang
+            if (trimmedPrompt.isEmpty()) prefs.remove(STT_API_PROMPT_KEY) else prefs[STT_API_PROMPT_KEY] = trimmedPrompt
+        }
+    }
+
+    suspend fun clearSttApiConfig() {
+        dataStore.edit { prefs ->
+            prefs[STT_API_ENABLED_KEY] = false
+            prefs.remove(STT_API_URL_KEY)
+            prefs.remove(STT_API_KEY_KEY)
+            prefs.remove(STT_API_MODEL_KEY)
+            prefs.remove(STT_API_LANGUAGE_KEY)
+            prefs.remove(STT_API_PROMPT_KEY)
+        }
     }
 }

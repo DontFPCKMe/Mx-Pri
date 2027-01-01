@@ -448,7 +448,6 @@ object ImageMetadataUtils {
         }
         val extension = when (format) {
             Bitmap.CompressFormat.PNG -> "png"
-            Bitmap.CompressFormat.WEBP -> "webp"
             else -> "jpg"
         }
         val output = File.createTempFile("image_flipped_", ".$extension", context.cacheDir)
@@ -505,7 +504,6 @@ object ImageMetadataUtils {
         }
         val extension = when (format) {
             Bitmap.CompressFormat.PNG -> "png"
-            Bitmap.CompressFormat.WEBP -> "webp"
             else -> "jpg"
         }
         val output = File.createTempFile("image_cropped_", ".$extension", context.cacheDir)
@@ -552,7 +550,6 @@ object ImageMetadataUtils {
         }
         val extension = when (format) {
             Bitmap.CompressFormat.PNG -> "png"
-            Bitmap.CompressFormat.WEBP -> "webp"
             else -> "jpg"
         }
         val output = File.createTempFile("image_cropped_", ".$extension", context.cacheDir)
@@ -613,7 +610,6 @@ object ImageMetadataUtils {
         }
         val extension = when (format) {
             Bitmap.CompressFormat.PNG -> "png"
-            Bitmap.CompressFormat.WEBP -> "webp"
             else -> "jpg"
         }
         val output = File.createTempFile("image_cropped_free_", ".$extension", context.cacheDir)

@@ -162,7 +162,29 @@ fun MessageInput(
         .enterKeyToSendFlow
         .collectAsStateWithLifecycle(initialValue = false)
 
-    var showVoiceToTextSheet by remember { mutableStateOf(false) }
+    val launchOfficialVoiceToText = rememberOfficialVoiceToTextLauncher(
+        onInsertText = { dictated ->
+            val current = localFieldValue.value
+            val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                text = current.text,
+                mentions = mentions,
+                selection = current.selection,
+                replacement = dictated
+            )
+            localFieldValue.value = TextFieldValue(
+                text = replaced.text,
+                selection = replaced.selection
+            )
+            lastEmittedText = replaced.text
+            lastEmittedMentions = replaced.mentions
+            onTextChange(
+                replaced.text,
+                replaced.mentions,
+                replaced.selection.start,
+                replaced.selection.end
+            )
+        }
+    )
 
     val autocompleteSuggestions = remember(localFieldValue.value, sendType) {
         val field = localFieldValue.value
@@ -171,33 +193,6 @@ fun MessageInput(
             selectionStart = field.selection.start,
             selectionEnd = field.selection.end,
             sendType = sendType
-        )
-    }
-
-    if (showVoiceToTextSheet) {
-        VoiceToTextSheet(
-            onInsertText = { dictated ->
-                val current = localFieldValue.value
-                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
-                    text = current.text,
-                    mentions = mentions,
-                    selection = current.selection,
-                    replacement = dictated
-                )
-                localFieldValue.value = TextFieldValue(
-                    text = replaced.text,
-                    selection = replaced.selection
-                )
-                lastEmittedText = replaced.text
-                lastEmittedMentions = replaced.mentions
-                onTextChange(
-                    replaced.text,
-                    replaced.mentions,
-                    replaced.selection.start,
-                    replaced.selection.end
-                )
-            },
-            onDismiss = { showVoiceToTextSheet = false }
         )
     }
 
@@ -309,7 +304,7 @@ fun MessageInput(
                 onAddAlbumClick = onAddAlbumClick,
                 onAddFileClick = onAddFileClick,
                 onVoiceClick = onVoiceClick,
-                onVoiceToTextClick = { showVoiceToTextSheet = true },
+                onVoiceToTextClick = launchOfficialVoiceToText,
                 onOpenFullScreen = onOpenFullScreen,
                 limitedMsgType = limitedMsgType
             )
@@ -356,18 +351,6 @@ fun MessageInput(
                 )
             }
 
-            IconButton(
-                onClick = { showVoiceToTextSheet = true },
-                modifier = Modifier.testTag("message_input_voice_to_text_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.GraphicEq,
-                    contentDescription = "语音转文字",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-
             Spacer(modifier = Modifier.weight(1f))
 
             InputFormatSelectorPill(
@@ -392,7 +375,6 @@ fun MessageInput(
             Spacer(modifier = Modifier.width(4.dp))
 
             val showSendButton = inputText.isNotEmpty() || isSending
-            val audioAllowed = MessageItem.CONTENT_TYPE_AUDIO !in limitedMsgType
 
             AnimatedContent(
                 targetState = showSendButton,
@@ -412,26 +394,6 @@ fun MessageInput(
                         onCancelSend = onCancelSend,
                         onSendWithType = onSendWithType
                     )
-                } else if (audioAllowed) {
-                    IconButton(
-                        onClick = onVoiceClick,
-                        modifier = Modifier.testTag("message_input_voice_button")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(SendButtonVisualSize)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Mic,
-                                contentDescription = "语音消息",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
                 } else {
                     IconButton(
                         onClick = {},

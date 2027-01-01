@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -305,15 +306,15 @@ fun StickerPackManagerScreen(
 
     if (showCreateDialog) {
         var newName by remember { mutableStateOf("") }
+        val newNameState = rememberSyncedTextFieldState(newName) { newName = it }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             title = { Text("新建表情包") },
             text = {
                 OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
+                    state = newNameState,
                     label = { Text("表情包名称") },
-                    singleLine = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     modifier = Modifier.fillMaxWidth()
                 )
             },

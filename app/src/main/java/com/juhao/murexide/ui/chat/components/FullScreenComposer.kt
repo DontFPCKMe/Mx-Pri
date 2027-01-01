@@ -75,7 +75,6 @@ internal fun FullScreenComposerOverlay(
     val focusRequester = remember { FocusRequester() }
     var isPreviewMode by remember { mutableStateOf(false) }
     var isToolbarCollapsed by remember { mutableStateOf(false) }
-    var showVoiceToTextSheet by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
@@ -230,26 +229,23 @@ internal fun FullScreenComposerOverlay(
         }
     }
 
-    if (showVoiceToTextSheet) {
-        VoiceToTextSheet(
-            onInsertText = { dictated ->
-                val current = localFieldValue.value
-                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
-                    text = current.text,
-                    mentions = mentions,
-                    selection = current.selection,
-                    replacement = dictated
-                )
-                commitTextUpdate(
-                    newText = replaced.text,
-                    newMentions = replaced.mentions,
-                    newStart = replaced.selection.start,
-                    newEnd = replaced.selection.end
-                )
-            },
-            onDismiss = { showVoiceToTextSheet = false }
-        )
-    }
+    val launchOfficialVoiceToText = rememberOfficialVoiceToTextLauncher(
+        onInsertText = { dictated ->
+            val current = localFieldValue.value
+            val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                text = current.text,
+                mentions = mentions,
+                selection = current.selection,
+                replacement = dictated
+            )
+            commitTextUpdate(
+                newText = replaced.text,
+                newMentions = replaced.mentions,
+                newStart = replaced.selection.start,
+                newEnd = replaced.selection.end
+            )
+        }
+    )
 
     Surface(
         modifier = modifier
@@ -663,7 +659,7 @@ internal fun FullScreenComposerOverlay(
                                             )
                                         }
                                         IconButton(
-                                            onClick = { showVoiceToTextSheet = true },
+                                            onClick = launchOfficialVoiceToText,
                                             modifier = Modifier.testTag("fullscreen_toolbar_voice_to_text")
                                         ) {
                                             Icon(

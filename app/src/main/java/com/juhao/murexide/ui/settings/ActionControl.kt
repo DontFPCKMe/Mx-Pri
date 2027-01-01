@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -141,6 +142,7 @@ fun ActionControl(
                 add("action_change_pin")
             }
             add("action_text_display")
+            add("action_stt_api")
             add("action_screenshot")
         }
     }
@@ -342,6 +344,22 @@ fun ActionControl(
         }
         item {
             SettingsItem(
+                icon = AppIcons.GraphicEq,
+                title = "语音转文字设置",
+                subtitle = "配置语音消息与语音输入转文字所接入的 API",
+                isTop = false,
+                isBottom = false,
+                id = "action_stt_api",
+                highlightId = highlightId,
+                onClick = {
+                    context.startActivity(
+                        Intent(context, SettingsActivity::class.java).putExtra("page", 13)
+                    )
+                }
+            )
+        }
+        item {
+            SettingsItem(
                 icon = AppIcons.Screenshot,
                 title = "截图设置",
                 isTop = false,
@@ -358,6 +376,9 @@ fun ActionControl(
     }
 
     if (showBlockedUsersDialog) {
+        val blockedUsersState = rememberSyncedTextFieldState(blockedUserIdsDraft) {
+            blockedUserIdsDraft = it
+        }
         AlertDialog(
             onDismissRequest = { if (!savingBlockedUsers) showBlockedUsersDialog = false },
             icon = { Icon(AppIcons.Person, contentDescription = null) },
@@ -367,12 +388,13 @@ fun ActionControl(
                     Text("每行填写一个用户 ID。保存后，对应用户的消息会显示为“被拒收的消息”。删除 ID 后保存即可解除屏蔽。")
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
-                        value = blockedUserIdsDraft,
-                        onValueChange = { blockedUserIdsDraft = it },
+                        state = blockedUsersState,
                         enabled = !savingBlockedUsers,
                         label = { Text("用户 ID") },
-                        minLines = 3,
-                        maxLines = 8,
+                        lineLimits = TextFieldLineLimits.MultiLine(
+                            minHeightInLines = 3,
+                            maxHeightInLines = 8
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
