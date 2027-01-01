@@ -1,0 +1,68 @@
+#include <litehtml.h>
+#include "Bitmap.h"
+#include "canvas_ity.hpp"
+#include "litehtml/types.h"
+using namespace litehtml;
+using namespace canvas_ity;
+
+class test_container : public document_container
+{
+  public:
+    int                             width;
+    int                             height;
+    string                          basedir;
+    std::map<std::string, uint_ptr> image_ids;
+    std::map<uint_ptr, Bitmap>      images;
+
+    test_container(int width, int height, string basedir) :
+        width(width),
+        height(height),
+        basedir(basedir)
+    {
+    }
+
+    string make_url(const char* src, const char* baseurl);
+
+    uint_ptr    create_font(const font_description& descr, const document* doc, litehtml::font_metrics* fm) override;
+    void        delete_font(uint_ptr /*hFont*/) override {}
+    pixel_t     text_width(const char* text, uint_ptr hFont) override;
+    void        draw_text(uint_ptr hdc, const char* text, const draw_text_opt& opt) override;
+    pixel_t     pt_to_px(float pt) const override;
+    pixel_t     get_default_font_size() const override;
+    const char* get_default_font_name() const override;
+    uint_ptr    load_image(const std::string& src, const std::string& baseurl, bool redraw_on_ready) override;
+    void        get_image_size(uint_ptr image_id, size& sz) override;
+    void draw_image(uint_ptr hdc, const background_layer& layer, uint_ptr image_id, const clipping* clip) override;
+    void draw_solid_fill(uint_ptr hdc, const background_layer& layer, const web_color& color,
+                         const clipping* clip) override;
+    void draw_linear_gradient(uint_ptr hdc, const background_layer& layer,
+                              const background_layer::linear_gradient& gradient, const clipping* clip) override;
+    void draw_radial_gradient(uint_ptr hdc, const background_layer& layer,
+                              const background_layer::radial_gradient& gradient, const clipping* clip) override;
+    void draw_conic_gradient(uint_ptr hdc, const background_layer& layer,
+                             const background_layer::conic_gradient& gradient, const clipping* clip) override;
+    void draw_borders(uint_ptr hdc, const borders& borders, const position& draw_pos, bool root,
+                      const clipping* clip) override;
+    void draw_list_marker(uint_ptr hdc, const list_marker& marker, const clipping* clip) override;
+    void draw_combobox_marker(uint_ptr hdc, const position& pos, const web_color& color, const clipping* clip) override;
+    void draw_checkbox(uint_ptr hdc, const position& pos, bool checked, bool disabled, const clipping* clip) override;
+    void draw_radio(uint_ptr hdc, const position& pos, bool checked, bool disabled, const clipping* clip) override;
+    element::ptr create_element(const char* /*tag_name*/, const string_map& /*attributes*/,
+                                const document::ptr& /*doc*/) override
+    {
+        return nullptr;
+    }
+    void get_media_features(media_features& media) const override;
+    void get_language(string& /*language*/, string& /*culture*/) const override {}
+    void link(const document::ptr& /*doc*/, const element::ptr& /*el*/) override {}
+
+    void transform_text(string& /*text*/, text_transform /*tt*/) override {}
+
+    void set_caption(const char* /*caption*/) override {}
+    void set_base_url(const char* /*base_url*/) override {}
+    void on_anchor_click(const char* /*url*/, const element::ptr& /*el*/) override {}
+    void on_mouse_event(const element::ptr& /*el*/, mouse_event /*event*/) override {};
+    void set_cursor(const char* /*cursor*/) override {}
+    void import_css(string& text, const string& url, string& baseurl) override;
+    void get_viewport(position& client) const override;
+};

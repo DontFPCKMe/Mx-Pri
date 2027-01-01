@@ -1,11 +1,23 @@
-<div align="center">
+# Murexide
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+![图片](https://github.com/user-attachments/assets/71bcceba-5960-4ec1-957e-09b799ead637)
 
-  <h1>Built with AI Studio</h2>
+一个云湖第三方客户端，采用 Material 3 Expressive 设计 
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+# 构建
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+项目使用 litehtml 原生子模块渲染静态 HTML 消息。克隆后先初始化子模块：
 
-</div>
+```shell
+git submodule update --init --recursive
+```
+
+Android 构建环境需要 CMake 3.22.1 和 NDK 28.2.13676358。
+
+# 声明
+此项目（Murexide）仅为个人兴趣开发, 只可用于学习和测试，请于下载后24小时内删除。 所用API皆从官方网站收集, 不提供任何破解内容。
+
+# 致谢
+[Yhchat_MD3](https://github.com/Kauid323/Yhchat_MD3)
+[yhchat_old](https://github.com/Kauid323/yhchat_old)
+[Maodouchat](https://github.com/xalor888/Maodouchat)
