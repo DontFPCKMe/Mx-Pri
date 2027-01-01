@@ -221,6 +221,8 @@ private fun ChatComposer(
             inputText = composerState.text,
             inputSelectionStart = composerState.selectionStart,
             inputSelectionEnd = composerState.selectionEnd,
+            sendType = composerState.sendType,
+            onSendTypeChange = viewModel::setSendType,
             isSending = isSending,
             onTextChange = { text, mentions, selectionStart, selectionEnd ->
                 viewModel.updateInputText(
@@ -350,12 +352,6 @@ fun ChatScreen(
                 currentMsgHistoryToShow = null
             }
         )
-    }
-
-    val inputPanelHeight = if (inputPanelHeightPx > 0) {
-        with(density) { inputPanelHeightPx.toDp() }
-    } else {
-        DefaultInputPanelHeight
     }
 
     fun showInputPanel(panel: ChatInputPanel) {
@@ -1851,8 +1847,12 @@ fun ChatScreen(
                                     },
                                     stickerPacks = expressions.stickerPacks,
                                     modifier = Modifier.fillMaxWidth(),
-                                    minHeight = 280.dp,
-                                    maxHeight = with(LocalDensity.current) { inputPanelHeightPx.toDp() },
+                                    minHeight = DefaultInputPanelHeight,
+                                    maxHeight = if (inputPanelHeightPx > 0) {
+                                        with(LocalDensity.current) { inputPanelHeightPx.toDp() }
+                                    } else {
+                                        null
+                                    },
                                     onOpenStickerStore = {
                                         showStickerStoreSheet = true
                                     },
@@ -1875,9 +1875,13 @@ fun ChatScreen(
                                     instructions = instructionPanel.instructions,
                                     isLoading = instructionPanel.isLoading,
                                     onInstructionClick = { viewModel.onInstructionClick(it) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(inputPanelHeight)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minHeight = DefaultInputPanelHeight,
+                                    maxHeight = if (inputPanelHeightPx > 0) {
+                                        with(LocalDensity.current) { inputPanelHeightPx.toDp() }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
 

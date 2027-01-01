@@ -29,7 +29,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -814,31 +817,37 @@ class MessageRepository(
         chatId: String,
         chatType: Int,
         keyword: String,
-        pageSize: Int = 30,
-        timeCursor: Long = Long.MAX_VALUE
-    ): Result<List<SearchMessageItem>> {
-        if (keyword.isBlank()) return Result.success(emptyList())
+        pageSize: Int = 50,
+        timeCursor: Long = 0L,
+        searchType: String = "all"
+    ): Result<SearchMessagePage> {
+        if (keyword.isBlank()) return Result.success(SearchMessagePage())
         return withContext(Dispatchers.IO) {
             try {
+                val safeTimeCursor = when {
+                    timeCursor <= 0L || timeCursor == Long.MAX_VALUE ->
+                        System.currentTimeMillis() + 86_400_000L
+                    else -> timeCursor
+                }
                 val json = buildJsonObject {
                     put("keyword", keyword)
                     put("word", keyword)
                     put("chatId", chatId)
                     put("chatType", chatType)
-                    put("type", "all")
+                    put("type", searchType)
                     put("size", pageSize)
-                    put("time", timeCursor)
+                    put("time", safeTimeCursor)
                     put("direction", 1)
                 }
                 val requestBody = forwardJson.encodeToString(json)
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
-    
+
                 val httpRequest = Request.Builder()
                     .url("$baseUrl/v1/search/chat-search")
                     .post(requestBody)
                     .header("token", token)
                     .build()
-    
+
                 client.newCall(httpRequest).execute().use { response ->
                     if (!response.isSuccessful) {
                         return@use Result.failure(
@@ -851,7 +860,13 @@ class MessageRepository(
                     }
                     val parsed = forwardJson.decodeFromString<SearchMessageResponse>(bodyStr)
                     if (parsed.code == 1) {
-                        Result.success(parsed.data.list.orEmpty())
+                        val list = parsed.data?.list.orEmpty()
+                        Result.success(
+                            SearchMessagePage(
+                                items = list,
+                                total = parsed.data?.total ?: list.size
+                            )
+                        )
                     } else {
                         Result.failure(Exception(parsed.msg.ifBlank { "搜索失败" }))
                     }
@@ -922,11 +937,16 @@ internal fun Msg.toMessageItem(chatId: String, chatType: Int): MessageItem {
 
 // ==================== 聊天记录搜索 ====================
 
+internal data class SearchMessagePage(
+    val items: List<SearchMessageItem> = emptyList(),
+    val total: Int = 0
+)
+
 @Serializable
 internal data class SearchMessageResponse(
     val code: Int = 0,
     val msg: String = "",
-    val data: SearchMessageData
+    val data: SearchMessageData? = null
 )
 
 @Serializable
@@ -938,32 +958,88 @@ internal data class SearchMessageData(
 @Serializable
 internal data class SearchMessageItem(
     val id: String = "",
+    val msgId: String = "",
     val chatId: String = "",
+    val senderId: String = "",
+    val userId: String = "",
     val chatType: Int = 1,
     val name: String = "",
+    val nickname: String = "",
+    val senderNickname: String = "",
     val avatarUrl: String? = null,
+    val senderAvatar: String? = null,
     val content: String = "",
     val type: String = "1",
+    val contentType: Int = 0,
     val time: Long = 0,
-    val sequence: Long = 0
+    val sendTime: Long = 0,
+    val timestamp: Long = 0,
+    val sequence: Long = 0,
+    val msgSeq: Long = 0
 )
+
+private val searchHighlightTagRegex = Regex("</?em[^>]*>", RegexOption.IGNORE_CASE)
 
 internal fun SearchMessageItem.toMessageItem(
     fallbackChatId: String,
     fallbackChatType: Int
 ): MessageItem {
+    val resolvedId = msgId.ifBlank { id }
+    val resolvedSenderId = senderId.ifBlank { userId }.ifBlank { chatId }
+    val resolvedSenderName = senderNickname.ifBlank { nickname }.ifBlank { name }.ifBlank { "未知用户" }
+    val resolvedAvatar = senderAvatar?.takeIf { it.isNotBlank() } ?: avatarUrl.orEmpty()
+    val resolvedType = contentType.takeIf { it > 0 } ?: type.toIntOrNull() ?: MessageItem.CONTENT_TYPE_TEXT
+    val resolvedTime = when {
+        sendTime > 0L -> sendTime
+        timestamp > 0L -> timestamp
+        else -> time
+    }
+    val resolvedSeq = msgSeq.takeIf { it > 0L } ?: sequence
+
+    var parsedText = content
+    var parsedImageUrl: String? = null
+    var parsedVideoUrl: String? = null
+    var parsedFileUrl: String? = null
+    var parsedFileName: String? = null
+    var parsedPostTitle: String? = null
+
+    val trimmed = content.trim()
+    if (trimmed.startsWith("{") && trimmed.endsWith("}") && resolvedType != MessageItem.CONTENT_TYPE_A2UI) {
+        runCatching {
+            forwardJson.parseToJsonElement(trimmed) as? JsonObject
+        }.getOrNull()?.let { obj ->
+            fun JsonObject.str(vararg keys: String): String? =
+                keys.firstNotNullOfOrNull { k -> (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } }
+
+            obj.str("text", "content")?.let { parsedText = it }
+            parsedImageUrl = obj.str("imageUrl", "image_url", "image")
+            parsedVideoUrl = obj.str("videoUrl", "video_url", "video")
+            parsedFileUrl = obj.str("fileUrl", "file_url", "fileKey", "file_key")
+            parsedFileName = obj.str("fileName", "file_name")
+            parsedPostTitle = obj.str("postTitle", "post_title", "title")
+        }
+    }
+    if (searchHighlightTagRegex.containsMatchIn(parsedText)) {
+        parsedText = parsedText.replace(searchHighlightTagRegex, "")
+    }
+
     return MessageItem(
-        msgId = id,
-        senderId = chatId,
-        senderName = name.ifBlank { "未知用户" },
-        senderAvatar = avatarUrl.orEmpty(),
+        msgId = resolvedId,
+        senderId = resolvedSenderId,
+        senderName = resolvedSenderName,
+        senderAvatar = resolvedAvatar,
         senderType = if (fallbackChatType == 3) 3 else 1,
-        chatId = this.chatId.ifBlank { fallbackChatId },
-        chatType = this.chatType.takeIf { it > 0 } ?: fallbackChatType,
-        content = content,
-        contentType = type.toIntOrNull() ?: 1,
-        timestamp = time,
-        msgSeq = sequence,
-        direction = "left"
+        chatId = fallbackChatId,
+        chatType = fallbackChatType,
+        content = parsedText,
+        contentType = resolvedType,
+        timestamp = resolvedTime,
+        msgSeq = resolvedSeq,
+        direction = "left",
+        imageUrl = parsedImageUrl,
+        videoUrl = parsedVideoUrl,
+        fileUrl = parsedFileUrl,
+        fileName = parsedFileName,
+        postTitle = parsedPostTitle
     )
 }

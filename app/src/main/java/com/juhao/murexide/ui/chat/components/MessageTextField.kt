@@ -13,6 +13,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -28,9 +29,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.sp
 import com.juhao.murexide.data.MentionToken
+import com.juhao.murexide.ui.components.CodeSyntaxHighlighter
+import com.juhao.murexide.ui.theme.UiState
 import com.juhao.murexide.utils.MentionUtils
 
 @Composable
@@ -43,6 +49,7 @@ internal fun MessageTextField(
     textSizeSp: Float,
     focusRequester: FocusRequester,
     hintText: String = "输入消息...",
+    sendType: String = "text",
     onValueChange: (
         value: TextFieldValue,
         mentions: List<MentionToken>,
@@ -55,6 +62,8 @@ internal fun MessageTextField(
     modifier: Modifier = Modifier
 ) {
     val cursorColor = MaterialTheme.colorScheme.primary
+    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val highlightEnabled by UiState.codeHighlightEnabled
     
     var displayValue by remember { mutableStateOf(value) }
     var committedValue by remember { mutableStateOf(value) }
@@ -69,6 +78,44 @@ internal fun MessageTextField(
         ) {
             committedValue = value
             committedMentions = mentions
+        }
+    }
+
+    val syntaxVisualTransformation = remember(
+        sendType,
+        committedMentions,
+        isDarkTheme,
+        highlightEnabled,
+        cursorColor
+    ) {
+        val activeHighlight = highlightEnabled || committedMentions.isNotEmpty()
+        if (!activeHighlight) {
+            VisualTransformation.None
+        } else {
+            VisualTransformation { original ->
+                val raw = original.text
+                val needsTransform = committedMentions.isNotEmpty() || (
+                    highlightEnabled && (
+                        sendType == "html" ||
+                            sendType == "a2ui" ||
+                            sendType == "markdown" ||
+                            raw.contains("```")
+                        )
+                    )
+                if (!needsTransform || raw.isEmpty()) {
+                    TransformedText(original, OffsetMapping.Identity)
+                } else {
+                    val highlighted = CodeSyntaxHighlighter.highlightComposerText(
+                        text = raw,
+                        sendType = sendType,
+                        mentions = committedMentions,
+                        isDark = isDarkTheme,
+                        highlightEnabled = highlightEnabled,
+                        mentionColor = cursorColor
+                    )
+                    TransformedText(highlighted, OffsetMapping.Identity)
+                }
+            }
         }
     }
 
@@ -145,6 +192,7 @@ internal fun MessageTextField(
             fontSize = textSizeSp.sp,
             lineHeight = (textSizeSp * 1.45).sp
         ),
+        visualTransformation = syntaxVisualTransformation,
         cursorBrush = SolidColor(cursorColor),
         keyboardOptions = KeyboardOptions(
             imeAction = ImeAction.None,

@@ -140,6 +140,7 @@ fun ActionControl(
                 add("action_lock_background")
                 add("action_change_pin")
             }
+            add("action_text_display")
             add("action_screenshot")
         }
     }
@@ -322,6 +323,22 @@ fun ActionControl(
                     onClick = { showSetPinDialog = true }
                 )
             }
+        }
+        item {
+            SettingsItem(
+                icon = AppIcons.Code,
+                title = "文本显示",
+                subtitle = "代码高亮、代码块行号、下载与折叠",
+                isTop = false,
+                isBottom = false,
+                id = "action_text_display",
+                highlightId = highlightId,
+                onClick = {
+                    context.startActivity(
+                        Intent(context, SettingsActivity::class.java).putExtra("page", 12)
+                    )
+                }
+            )
         }
         item {
             SettingsItem(

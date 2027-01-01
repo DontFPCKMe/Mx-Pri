@@ -248,6 +248,13 @@ class ConversationDetailRepository(
                         return@use Result.failure(Exception(result.status?.msg ?: "加载失败"))
                     }
                     val d = result.data_
+                    val currentAccountId = LocalCache.currentAccountId().orEmpty()
+                    val resolvedPermissionLevel = when {
+                        (d?.permisson_level ?: 0) > 0 -> d?.permisson_level ?: 0
+                        currentAccountId.isNotBlank() && d?.owner == currentAccountId -> 100
+                        currentAccountId.isNotBlank() && d?.admin?.contains(currentAccountId) == true -> 2
+                        else -> 0
+                    }
                     Result.success(
                         ConversationDetail(
                             chatId = chatId,
@@ -268,7 +275,7 @@ class ConversationDetailRepository(
                             autoDeleteMessage = d?.auto_delete_message ?: 0L,
                             recommendation = (d?.recommandation ?: 0) == 1,
                             doNotDisturb = (d?.do_not_disturb ?: 0) == 1,
-                            permissionLevel = d?.permisson_level ?: 0,
+                            permissionLevel = resolvedPermissionLevel,
                             directJoin = (d?.direct_join ?: 0) == 1,
                             historyMsg = (d?.history_msg ?: 0) == 1,
                             hideGroupMembers = (d?.hide_group_members ?: 0L) == 1L,

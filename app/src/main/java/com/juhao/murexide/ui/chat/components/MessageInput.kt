@@ -67,21 +67,47 @@ private val SendFormatPickerGap = 8.dp
 
 private data class SendFormatOption(
     val type: String?,
-    val label: String
+    val label: String,
+    val shortBadge: String = ""
 )
 
 private val SendFormatOptions = listOf(
     SendFormatOption(type = null, label = "取消"),
-    SendFormatOption(type = "text", label = "文本"),
-    SendFormatOption(type = "html", label = "HTML"),
-    SendFormatOption(type = "markdown", label = "Markdown")
+    SendFormatOption(type = "text", label = "普通文本", shortBadge = "TXT"),
+    SendFormatOption(type = "markdown", label = "Markdown", shortBadge = "MD"),
+    SendFormatOption(type = "html", label = "HTML", shortBadge = "HTML"),
+    SendFormatOption(type = "a2ui", label = "A2UI", shortBadge = "A2UI")
 )
+
+private val A2uiTemplateSnippet = """
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "card_1",
+    "components": [
+      {
+        "id": "root",
+        "component": "Text",
+        "text": "Hello A2UI"
+      }
+    ]
+  }
+}
+""".trimIndent()
 
 private fun sendTypeToContentType(type: String): Int? = when (type) {
     "text" -> MessageItem.CONTENT_TYPE_TEXT
     "markdown" -> MessageItem.CONTENT_TYPE_MARKDOWN
     "html" -> MessageItem.CONTENT_TYPE_HTML
+    "a2ui" -> MessageItem.CONTENT_TYPE_A2UI
     else -> null
+}
+
+private fun placeholderForSendType(sendType: String): String = when (sendType) {
+    "markdown" -> "输入 Markdown 消息..."
+    "html" -> "输入 HTML 消息..."
+    "a2ui" -> "输入 A2UI JSON 消息..."
+    else -> "输入消息..."
 }
 
 internal fun sendFormatOptionIndex(
@@ -103,6 +129,8 @@ fun MessageInput(
     inputText: String,
     inputSelectionStart: Int,
     inputSelectionEnd: Int,
+    sendType: String = "text",
+    onSendTypeChange: (String) -> Unit = {},
     isSending: Boolean = false,
     onTextChange: (String, List<MentionToken>, Int, Int) -> Unit,
     onSendClick: () -> Unit,
@@ -232,6 +260,24 @@ fun MessageInput(
             }
         }
 
+        InputFormatSelectorButton(
+            sendType = sendType,
+            limitedMsgType = limitedMsgType,
+            canInsertA2uiTemplate = inputText.isBlank(),
+            onSelectFormat = onSendTypeChange,
+            onInsertA2uiTemplate = {
+                onSendTypeChange("a2ui")
+                val len = A2uiTemplateSnippet.length
+                localFieldValue.value = TextFieldValue(
+                    text = A2uiTemplateSnippet,
+                    selection = TextRange(len, len)
+                )
+                lastEmittedText = A2uiTemplateSnippet
+                lastEmittedMentions = emptyList()
+                onTextChange(A2uiTemplateSnippet, emptyList(), len, len)
+            }
+        )
+
         MessageTextField(
             value = localFieldValue.value,
             mentions = mentions,
@@ -240,7 +286,8 @@ fun MessageInput(
             hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             textSizeSp = MaterialTheme.typography.bodyLarge.fontSize.value,
             focusRequester = focusRequester,
-            hintText = placeholder.ifBlank { "输入消息..." },
+            hintText = placeholder.ifBlank { placeholderForSendType(sendType) },
+            sendType = sendType,
             onValueChange = { new, updatedMentions, insertedText, insertPosition ->
                 localFieldValue.value = new
                 lastEmittedText = new.text
@@ -545,6 +592,12 @@ private fun FormatSendButton(
                                         tint = iconTint,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    "a2ui" -> Icon(
+                                        imageVector = AppIcons.Layers,
+                                        contentDescription = null,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     else -> Icon(
                                         imageVector = AppIcons.Close,
                                         contentDescription = null,
@@ -558,6 +611,163 @@ private fun FormatSendButton(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun InputFormatSelectorButton(
+    sendType: String,
+    limitedMsgType: List<Int>,
+    canInsertA2uiTemplate: Boolean,
+    onSelectFormat: (String) -> Unit,
+    onInsertA2uiTemplate: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val formatItems = remember { SendFormatOptions.filter { it.type != null } }
+    val activeOption = formatItems.firstOrNull { it.type == sendType } ?: formatItems.first()
+    val isNonPlain = sendType != "text"
+
+    Box {
+        Surface(
+            onClick = { expanded = true },
+            shape = CircleShape,
+            color = Color.Transparent
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isNonPlain) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            Color.Transparent
+                        }
+                    )
+                    .padding(horizontal = if (isNonPlain) 8.dp else 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val contentTint = if (isNonPlain) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                FormatOptionIcon(
+                    type = activeOption.type,
+                    tint = contentTint,
+                    modifier = Modifier.size(18.dp)
+                )
+                AnimatedVisibility(
+                    visible = isNonPlain,
+                    enter = fadeIn(tween(150)) + expandHorizontally(tween(150)),
+                    exit = fadeOut(tween(150)) + shrinkHorizontally(tween(150))
+                ) {
+                    Text(
+                        text = activeOption.shortBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentTint,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MenuDefaults.groupStandardContainerColor,
+            shape = MenuDefaults.standaloneGroupShape
+        ) {
+            val totalCount = formatItems.size + if (canInsertA2uiTemplate && MessageItem.CONTENT_TYPE_A2UI !in limitedMsgType) 1 else 0
+            formatItems.forEachIndexed { index, item ->
+                val type = item.type ?: return@forEachIndexed
+                val ct = sendTypeToContentType(type)
+                val allowed = ct == null || ct !in limitedMsgType
+                SelectableDropdownMenuItem(
+                    shapes = MenuDefaults.itemShape(index, totalCount),
+                    selected = sendType == type,
+                    enabled = allowed,
+                    text = {
+                        Text(
+                            text = when (type) {
+                                "text" -> "普通文本"
+                                "markdown" -> "Markdown"
+                                "html" -> "HTML"
+                                "a2ui" -> "A2UI 交互消息"
+                                else -> item.label
+                            }
+                        )
+                    },
+                    leadingIcon = {
+                        FormatOptionIcon(
+                            type = type,
+                            tint = if (allowed) {
+                                LocalContentColor.current
+                            } else {
+                                LocalContentColor.current.copy(alpha = 0.38f)
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelectFormat(type)
+                    }
+                )
+            }
+            if (canInsertA2uiTemplate && MessageItem.CONTENT_TYPE_A2UI !in limitedMsgType) {
+                DropdownMenuItem(
+                    text = { Text("插入 A2UI 示例模板") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = AppIcons.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onInsertA2uiTemplate()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatOptionIcon(
+    type: String?,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    when (type) {
+        "markdown" -> Icon(
+            painter = painterResource(R.drawable.markdown),
+            contentDescription = "Markdown",
+            tint = tint,
+            modifier = modifier
+        )
+        "html" -> Icon(
+            imageVector = AppIcons.Code,
+            contentDescription = "HTML",
+            tint = tint,
+            modifier = modifier
+        )
+        "a2ui" -> Icon(
+            imageVector = AppIcons.Layers,
+            contentDescription = "A2UI",
+            tint = tint,
+            modifier = modifier
+        )
+        else -> Icon(
+            imageVector = AppIcons.TextFields,
+            contentDescription = "文本",
+            tint = tint,
+            modifier = modifier
+        )
     }
 }
 

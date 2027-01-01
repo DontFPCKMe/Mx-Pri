@@ -141,6 +141,38 @@ object LocalCache {
         ).mapNotNull(::decodeMessage)
     }
 
+    suspend fun getCachedConversationMessages(
+        accountId: String,
+        chatId: String,
+        chatType: Int,
+        limit: Int = MAX_MESSAGES_PER_CONVERSATION
+    ): List<MessageItem> = withContext(Dispatchers.IO) {
+        if (!cacheEnabled) return@withContext emptyList()
+        runCatching {
+            db().messages().getAllConversationMessages(
+                accountId = accountId,
+                chatId = chatId,
+                chatType = chatType,
+                limit = limit
+            ).mapNotNull(::decodeMessage)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getCachedConversationSenders(
+        accountId: String,
+        chatId: String,
+        chatType: Int
+    ): List<CachedMessageSenderEntity> = withContext(Dispatchers.IO) {
+        if (!cacheEnabled) return@withContext emptyList()
+        runCatching {
+            db().messages().getConversationSenders(
+                accountId = accountId,
+                chatId = chatId,
+                chatType = chatType
+            )
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun replaceConversations(
         accountId: String,
         conversations: List<ConversationItem>,

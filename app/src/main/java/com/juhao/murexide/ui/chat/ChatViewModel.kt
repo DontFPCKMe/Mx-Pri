@@ -70,7 +70,8 @@ internal data class ChatComposerState(
     val text: String = "",
     val selectionStart: Int = 0,
     val selectionEnd: Int = 0,
-    val mentions: List<MentionToken> = emptyList()
+    val mentions: List<MentionToken> = emptyList(),
+    val sendType: String = "text"
 )
 
 data class AvatarMenuState(
@@ -97,7 +98,8 @@ internal fun ChatUiState.toComposerState(): ChatComposerState = ChatComposerStat
     text = inputText,
     selectionStart = inputSelectionStart,
     selectionEnd = inputSelectionEnd,
-    mentions = mentions
+    mentions = mentions,
+    sendType = sendType
 )
 
 class ChatViewModel(
@@ -1079,6 +1081,27 @@ class ChatViewModel(
         _uiState.update { it.copy(isSending = false) }
     }
 
+    fun setSendType(type: String) {
+        val normalized = when (type) {
+            "markdown", "html", "a2ui" -> type
+            else -> "text"
+        }
+        val state = _uiState.value
+        val contentType = when (normalized) {
+            "markdown" -> MessageItem.CONTENT_TYPE_MARKDOWN
+            "html" -> MessageItem.CONTENT_TYPE_HTML
+            "a2ui" -> MessageItem.CONTENT_TYPE_A2UI
+            else -> MessageItem.CONTENT_TYPE_TEXT
+        }
+        if (chatType == 2 && !state.isAdmin && contentType in state.limitedMsgType) {
+            viewModelScope.launch {
+                _toastMessage.emit("当前群聊不允许发送此消息类型")
+            }
+            return
+        }
+        _uiState.update { it.copy(sendType = normalized) }
+    }
+
     fun sendMessage(sendTypeOverride: String? = null) {
         val state = _uiState.value
         if (state.editingMessage != null) {
@@ -1092,11 +1115,21 @@ class ChatViewModel(
             val contentType = when (sendTypeOverride ?: state.sendType) {
                 "markdown" -> MessageItem.CONTENT_TYPE_MARKDOWN
                 "html" -> MessageItem.CONTENT_TYPE_HTML
+                "a2ui" -> MessageItem.CONTENT_TYPE_A2UI
                 else -> MessageItem.CONTENT_TYPE_TEXT
             }
             if (chatType == 2 && !state.isAdmin && contentType in state.limitedMsgType) {
                 _toastMessage.emit("当前群聊不允许发送此消息类型")
                 return@launchSend
+            }
+            if (contentType == MessageItem.CONTENT_TYPE_A2UI) {
+                val a2uiCheck = runCatching { parseA2uiMessages(state.inputText) }
+                if (a2uiCheck.isFailure) {
+                    _toastMessage.emit(
+                        "A2UI 格式校验未通过: ${a2uiCheck.exceptionOrNull()?.message ?: "无效的 A2UI JSON"}"
+                    )
+                    return@launchSend
+                }
             }
             val mentionedIds = MentionUtils.mentionedUserIds(state.inputText, state.mentions)
 
@@ -1823,6 +1856,7 @@ class ChatViewModel(
                 sendType = when (message.contentType) {
                     MessageItem.CONTENT_TYPE_MARKDOWN -> "markdown"
                     MessageItem.CONTENT_TYPE_HTML -> "html"
+                    MessageItem.CONTENT_TYPE_A2UI -> "a2ui"
                     else -> "text"
                 },
                 replyTo = null,
@@ -1856,11 +1890,21 @@ class ChatViewModel(
             val contentType = when (sendTypeOverride ?: state.sendType) {
                 "markdown" -> MessageItem.CONTENT_TYPE_MARKDOWN
                 "html" -> MessageItem.CONTENT_TYPE_HTML
+                "a2ui" -> MessageItem.CONTENT_TYPE_A2UI
                 else -> MessageItem.CONTENT_TYPE_TEXT
             }
             if (chatType == 2 && !state.isAdmin && contentType in state.limitedMsgType) {
                 _toastMessage.emit("当前群聊不允许发送此消息类型")
                 return@launchSend
+            }
+            if (contentType == MessageItem.CONTENT_TYPE_A2UI) {
+                val a2uiCheck = runCatching { parseA2uiMessages(state.inputText) }
+                if (a2uiCheck.isFailure) {
+                    _toastMessage.emit(
+                        "A2UI 格式校验未通过: ${a2uiCheck.exceptionOrNull()?.message ?: "无效的 A2UI JSON"}"
+                    )
+                    return@launchSend
+                }
             }
             val newContent = state.inputText
             val content = MessageContent(text = newContent)

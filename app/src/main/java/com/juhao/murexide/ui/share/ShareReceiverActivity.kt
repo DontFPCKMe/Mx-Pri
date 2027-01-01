@@ -21,18 +21,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.juhao.murexide.MainActivity
 import com.juhao.murexide.data.ConversationItem
 import com.juhao.murexide.data.MessageContent
 import com.juhao.murexide.data.MessageItem
 import com.juhao.murexide.data.local.LocalCache
 import com.juhao.murexide.MyApplication
 import com.juhao.murexide.datastore.AccountStorage
+import com.juhao.murexide.datastore.SettingsStorage
 import com.juhao.murexide.repository.ForwardReceiveRequest
 import com.juhao.murexide.repository.MessageRepository
 import com.juhao.murexide.ui.chat.ChatActivity
@@ -207,6 +210,10 @@ private fun ShareTargetScreen(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val settingsStorage = remember { SettingsStorage(context.applicationContext) }
+    val bigScreenEnabled by settingsStorage.bigScreenFlow.collectAsStateWithLifecycle(initialValue = true)
+    val isBigScreenMode = configuration.screenWidthDp >= 600 && bigScreenEnabled
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val conversations by LocalCache.observeConversations(accountId)
         .collectAsStateWithLifecycle(initialValue = emptyList<ConversationItem>())
@@ -451,13 +458,24 @@ private fun ShareTargetScreen(
                     TextButton(
                         onClick = {
                             shareResult = null
-                            ChatActivity.start(
-                                context = context,
-                                chatId = first.chatId,
-                                chatType = first.chatType,
-                                chatName = first.chatName,
-                                chatAvatar = first.chatAvatar
-                            )
+                            if (isBigScreenMode) {
+                                MainActivity.openConversationInBigScreen(
+                                    context = context,
+                                    chatId = first.chatId,
+                                    chatType = first.chatType,
+                                    chatName = first.chatName,
+                                    chatAvatar = first.chatAvatar
+                                )
+                            } else {
+                                val chatIntent = Intent(context, ChatActivity::class.java).apply {
+                                    putExtra("chat_id", first.chatId)
+                                    putExtra("chat_type", first.chatType)
+                                    putExtra("chat_name", first.chatName)
+                                    putExtra("chat_avatar", first.chatAvatar)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                }
+                                context.startActivity(chatIntent)
+                            }
                             onDismiss()
                         }
                     ) {
