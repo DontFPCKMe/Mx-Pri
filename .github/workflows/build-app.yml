@@ -88,8 +88,18 @@ jobs:
             tr -d ' \n\r\t' < debug.keystore.base64 | base64 -d > keystore.jks
             echo "use_fallback=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Missing KEYSTORE_BASE64 secret and no debug.keystore.base64 fallback found."
-            exit 1
+            echo "::warning::KEYSTORE_BASE64 secret not configured; generating a temporary CI signing keystore."
+            keytool -genkeypair -noprompt \
+              -keystore keystore.jks \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Murexide CI,O=Murexide,C=US"
+            echo "use_fallback=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Grant execute permission for gradlew
