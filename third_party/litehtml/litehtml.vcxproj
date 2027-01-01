@@ -187,19 +187,16 @@
     <ClCompile Include="src\el_before_after.cpp" />
     <ClCompile Include="src\el_body.cpp" />
     <ClCompile Include="src\el_break.cpp" />
-    <ClCompile Include="src\el_canvas.cpp" />
     <ClCompile Include="src\el_cdata.cpp" />
     <ClCompile Include="src\el_comment.cpp" />
     <ClCompile Include="src\el_div.cpp" />
     <ClCompile Include="src\el_font.cpp" />
-    <ClCompile Include="src\el_iframe.cpp" />
     <ClCompile Include="src\el_image.cpp" />
     <ClCompile Include="src\el_link.cpp" />
     <ClCompile Include="src\el_para.cpp" />
     <ClCompile Include="src\el_script.cpp" />
     <ClCompile Include="src\el_space.cpp" />
     <ClCompile Include="src\el_style.cpp" />
-    <ClCompile Include="src\el_svg.cpp" />
     <ClCompile Include="src\el_table.cpp" />
     <ClCompile Include="src\el_td.cpp" />
     <ClCompile Include="src\el_text.cpp" />
@@ -210,7 +207,6 @@
     <ClCompile Include="src\flex_line.cpp" />
     <ClCompile Include="src\formatting_context.cpp" />
     <ClCompile Include="src\gradient.cpp" />
-    <ClCompile Include="src\mask.cpp" />
     <ClCompile Include="src\gumbo\attribute.c">
       <DisableSpecificWarnings Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">4244;4267</DisableSpecificWarnings>
       <DisableSpecificWarnings Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">4244;4267</DisableSpecificWarnings>
@@ -303,10 +299,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\litehtml\background.h" />
-    <ClInclude Include="include\litehtml\mask.h" />
     <ClInclude Include="include\litehtml\borders.h" />
-    <ClInclude Include="include\litehtml\box_shadow.h" />
-    <ClInclude Include="include\litehtml\clipping.h" />
     <ClInclude Include="include\litehtml\box.h" />
     <ClInclude Include="include\litehtml\css_length.h" />
     <ClInclude Include="include\litehtml\css_margins.h" />
@@ -323,19 +316,16 @@
     <ClInclude Include="include\litehtml\el_before_after.h" />
     <ClInclude Include="include\litehtml\el_body.h" />
     <ClInclude Include="include\litehtml\el_break.h" />
-    <ClInclude Include="include\litehtml\el_canvas.h" />
     <ClInclude Include="include\litehtml\el_cdata.h" />
     <ClInclude Include="include\litehtml\el_comment.h" />
     <ClInclude Include="include\litehtml\el_div.h" />
     <ClInclude Include="include\litehtml\el_font.h" />
-    <ClInclude Include="include\litehtml\el_iframe.h" />
     <ClInclude Include="include\litehtml\el_image.h" />
     <ClInclude Include="include\litehtml\el_link.h" />
     <ClInclude Include="include\litehtml\el_para.h" />
     <ClInclude Include="include\litehtml\el_script.h" />
     <ClInclude Include="include\litehtml\el_space.h" />
     <ClInclude Include="include\litehtml\el_style.h" />
-    <ClInclude Include="include\litehtml\el_svg.h" />
     <ClInclude Include="include\litehtml\el_table.h" />
     <ClInclude Include="include\litehtml\el_td.h" />
     <ClInclude Include="include\litehtml\el_text.h" />

@@ -50,9 +50,6 @@
     <ClCompile Include="src\el_break.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\el_canvas.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="src\el_cdata.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -63,9 +60,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\el_font.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="src\el_iframe.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\el_image.cpp">
@@ -84,9 +78,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\el_style.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="src\el_svg.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\el_table.cpp">
@@ -236,9 +227,6 @@
     <ClCompile Include="src\gradient.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="src\mask.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="src\css_parser.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -253,16 +241,7 @@
     <ClInclude Include="include\litehtml\background.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="include\litehtml\mask.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="include\litehtml\borders.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="include\litehtml\box_shadow.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="include\litehtml\clipping.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="include\litehtml\box.h">
@@ -304,9 +283,6 @@
     <ClInclude Include="include\litehtml\el_break.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="include\litehtml\el_canvas.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="include\litehtml\el_cdata.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -317,9 +293,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="include\litehtml\el_font.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="include\litehtml\el_iframe.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="include\litehtml\el_image.h">
@@ -338,9 +311,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="include\litehtml\el_style.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="include\litehtml\el_svg.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="include\litehtml\el_table.h">

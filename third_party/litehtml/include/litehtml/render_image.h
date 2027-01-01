@@ -8,19 +8,15 @@ namespace litehtml
     class render_item_image : public render_item
     {
       protected:
-        pixel_t calc_max_height(pixel_t image_height, pixel_t containing_block_height);
-
-        void    calc_intrinsic_size() override;
-        pixel_t _render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size,
-                        formatting_context* fmt_ctx, bool second_pass) override;
+        pixel_t        calc_max_height(pixel_t image_height, pixel_t containing_block_height);
+        rendered_width _render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size,
+                               formatting_context* fmt_ctx, bool second_pass) override;
 
       public:
         explicit render_item_image(std::shared_ptr<element> src_el) :
             render_item(std::move(src_el))
         {
         }
-
-        std::optional<pixel_t> transferred_content_width(pixel_t content_height) const override;
 
         std::shared_ptr<render_item> clone() override
         {

@@ -21,8 +21,7 @@ namespace litehtml
     {
         iterator_item_type_child,
         iterator_item_type_start_parent,
-        iterator_item_type_end_parent,
-        iterator_item_type_out_of_flow
+        iterator_item_type_end_parent
     };
 
     class elements_iterator
@@ -38,14 +37,14 @@ namespace litehtml
          * @param el element to check
          * @return true to go inside
          */
-        bool go_inside(const std::shared_ptr<render_item>& el) const;
+        bool go_inside(const std::shared_ptr<render_item>& el);
 
       public:
         elements_iterator(bool return_parents, iterator_selector* go_inside, iterator_selector* select);
         ~elements_iterator() = default;
 
         void process(const std::shared_ptr<render_item>&                                           container,
-                     const std::function<void(std::shared_ptr<render_item>&, iterator_item_type)>& func) const;
+                     const std::function<void(std::shared_ptr<render_item>&, iterator_item_type)>& func);
 
       private:
         void next_idx();

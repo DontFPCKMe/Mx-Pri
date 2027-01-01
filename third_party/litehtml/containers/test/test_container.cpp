@@ -1,8 +1,6 @@
 #include "test_container.h"
 #include "Font.h"
 #include "litehtml/types.h"
-#include <algorithm>
-#include <cmath>
 #include <fstream>
 #include <sstream>
 #define CANVAS_ITY_IMPLEMENTATION
@@ -100,12 +98,8 @@ void fill_polygon(canvas& cvs, vector<xy> points, color color)
 //  test_container implementation
 //
 
-uint_ptr test_container::create_font(const font_description& exact_descr, const document*, litehtml::font_metrics* fm)
+uint_ptr test_container::create_font(const font_description& descr, const document*, litehtml::font_metrics* fm)
 {
-    // This container renders whole-pixel font sizes.
-    litehtml::font_description descr = exact_descr;
-    descr.size                       = std::round(descr.size.value());
-
     Font*         font  = 0;
     string_vector fonts = split_string(descr.family, ",", "", "");
     for(auto name : fonts)
@@ -135,10 +129,10 @@ pixel_t test_container::text_width(const char* text, uint_ptr hFont)
     return font->text_width(text);
 }
 
-void test_container::draw_text(uint_ptr hdc, const char* text, const draw_text_opt& opt)
+void test_container::draw_text(uint_ptr hdc, const char* text, uint_ptr hFont, web_color color, const position& pos)
 {
-    Font* font = (Font*) opt.font;
-    font->draw_text(*(canvas*) hdc, text, opt.color, (int) opt.pos.x, (int) opt.pos.y);
+    Font* font = (Font*) hFont;
+    font->draw_text(*(canvas*) hdc, text, color, (int) pos.x, (int) pos.y);
 }
 
 pixel_t test_container::pt_to_px(float pt) const
@@ -154,15 +148,13 @@ const char* test_container::get_default_font_name() const
     return "Terminus";
 }
 
-void test_container::draw_solid_fill(uint_ptr hdc, const background_layer& layer, const web_color& color,
-                                     const clipping* /*clip*/)
+void test_container::draw_solid_fill(uint_ptr hdc, const background_layer& layer, const web_color& color)
 {
     auto cvs = (canvas*) hdc;
     fill_rect(*cvs, layer.border_box, color);
 }
 
-void test_container::draw_borders(uint_ptr hdc, const borders& borders, const position& pos, bool /*root*/,
-                                  const clipping* /*clip*/)
+void test_container::draw_borders(uint_ptr hdc, const borders& borders, const position& pos, bool /*root*/)
 {
     canvas img((int) pos.width, (int) pos.height);
     img.global_composite_operation = lighter;
@@ -207,13 +199,14 @@ void test_container::draw_borders(uint_ptr hdc, const borders& borders, const po
     ::draw_image(*(canvas*) hdc, pos.x, pos.y, img);
 }
 
-void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker, const clipping* /*clip*/)
+void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker)
 {
     auto& cvs = *(canvas*) hdc;
 
-    if(marker.image_id)
+    if(marker.image != "")
     {
-        auto& img = images.at(*marker.image_id);
+        string url = make_url(marker.image.c_str(), marker.baseurl);
+        auto&  img = images[url];
         if(img)
         {
             ::draw_image(cvs, marker.pos, img);
@@ -238,114 +231,6 @@ void test_container::draw_list_marker(uint_ptr hdc, const list_marker& marker, c
     default:
         // do nothing
         break;
-    }
-}
-
-namespace
-{
-    // Strokes a two-segment marker path with round caps and joins.
-    void stroke_marker(canvas& cvs, const position& from, const position& corner, const position& to)
-    {
-        cvs.begin_path();
-        cvs.move_to(from.x, from.y);
-        cvs.line_to(corner.x, corner.y);
-        cvs.line_to(to.x, to.y);
-        cvs.stroke();
-    }
-} // namespace
-
-void test_container::draw_combobox_marker(uint_ptr hdc, const position& pos, const web_color& color,
-                                          const clipping* /*clip*/)
-{
-    auto& cvs = *(canvas*) hdc;
-
-    const float stroke = std::max(1.0f, std::round(pos.height.value() / 3.0f));
-    const float inset  = stroke / 2.0f;
-
-    cvs.set_line_width(stroke);
-    cvs.line_cap  = circle;
-    cvs.line_join = rounded;
-    cvs.set_color(stroke_style, color.red / 255.0f, color.green / 255.0f, color.blue / 255.0f, color.alpha / 255.0f);
-    stroke_marker(cvs, position(pos.left() + inset, pos.top() + inset),
-                  position(pos.left() + pos.width / 2_px, pos.bottom() - inset),
-                  position(pos.right() - inset, pos.top() + inset));
-}
-
-void test_container::draw_checkbox(uint_ptr hdc, const position& pos, bool checked, bool disabled,
-                                   const clipping* /*clip*/)
-{
-    auto&          cvs  = *(canvas*) hdc;
-    const auto     side = std::min(pos.width, pos.height);
-    const position box(pos.x + (pos.width - side) / 2_px, pos.y + (pos.height - side) / 2_px, side, side);
-    if(box.width <= 0_px || box.height <= 0_px)
-    {
-        return;
-    }
-
-    const color background = disabled ? (checked ? color(192, 192, 192, 255) : color(242, 242, 242, 255))
-                                      : (checked ? color(11, 94, 215, 255) : color(255, 255, 255, 255));
-    const color border =
-        disabled ? color(192, 192, 192, 255) : (checked ? color(11, 94, 215, 255) : color(118, 118, 118, 255));
-
-    fill_rect(cvs, box, border);
-    if(box.width > 2_px && box.height > 2_px)
-    {
-        const position inner_box(box.x + 1_px, box.y + 1_px, box.width - 2_px, box.height - 2_px);
-        fill_rect(cvs, inner_box, background);
-
-        if(checked)
-        {
-            const float size   = std::min(inner_box.width.value(), inner_box.height.value());
-            const float stroke = std::max(1.0f, std::round(size / 7.0f));
-            const float inset  = stroke / 2.0f + std::round(size / 8.0f);
-            const float left   = inner_box.left() + inset;
-            const float right  = inner_box.right() - inset;
-            const float top    = inner_box.top() + inset;
-            const float bottom = inner_box.bottom() - inset;
-            const float width  = right - left;
-            const float height = bottom - top;
-            if(width > 0.0f && height > 0.0f)
-            {
-                cvs.set_line_width(stroke);
-                cvs.line_cap           = circle;
-                cvs.line_join          = rounded;
-                const color tick_color = disabled ? color(242, 242, 242, 255) : color(255, 255, 255, 255);
-                cvs.set_color(stroke_style, tick_color.r / 255.0f, tick_color.g / 255.0f, tick_color.b / 255.0f,
-                              tick_color.a / 255.0f);
-                stroke_marker(cvs, position(left, top + height * 0.55f, 0_px, 0_px),
-                              position(left + width * 0.35f, bottom, 0_px, 0_px), position(right, top, 0_px, 0_px));
-            }
-        }
-    }
-}
-
-void test_container::draw_radio(uint_ptr hdc, const position& pos, bool checked, bool disabled,
-                                const clipping* /*clip*/)
-{
-    auto&          cvs  = *(canvas*) hdc;
-    const auto     side = std::min(pos.width, pos.height);
-    const position box(pos.x + (pos.width - side) / 2_px, pos.y + (pos.height - side) / 2_px, side, side);
-    if(box.width <= 0_px || box.height <= 0_px)
-    {
-        return;
-    }
-
-    const color background = disabled ? color(242, 242, 242, 255) : color(255, 255, 255, 255);
-    const color border =
-        disabled ? color(192, 192, 192, 255) : (checked ? color(11, 94, 215, 255) : color(118, 118, 118, 255));
-
-    fill_circle(cvs, box, border);
-    if(box.width > 2_px && box.height > 2_px)
-    {
-        const position inner_box(box.x + 1_px, box.y + 1_px, box.width - 2_px, box.height - 2_px);
-        fill_circle(cvs, inner_box, background);
-        if(checked)
-        {
-            const auto     diameter = std::min(inner_box.width, inner_box.height) / 2_px;
-            const position dot(inner_box.x + (inner_box.width - diameter) / 2_px,
-                               inner_box.y + (inner_box.height - diameter) / 2_px, diameter, diameter);
-            fill_circle(cvs, dot, disabled ? color(192, 192, 192, 255) : color(11, 94, 215, 255));
-        }
     }
 }
 
@@ -382,27 +267,19 @@ void test_container::get_media_features(media_features& media) const
     media.monochrome  = 0;  // same as Chrome/Firefox
     media.color_index = 0;  // same as Chrome/Firefox
     media.resolution  = 96; // same as Chrome/Firefox
-    media.hover       = media_hover_hover;
-    media.any_hover   = media_hover_hover;
-    media.pointer     = media_pointer_fine;
-    media.any_pointer = media_pointer_fine;
 }
 
-uint_ptr test_container::load_image(const std::string& src, const std::string& baseurl, bool /*redraw_on_ready*/)
+void test_container::load_image(const char* src, const char* baseurl, bool /*redraw_on_ready*/)
 {
-    const auto url         = make_url(src.c_str(), baseurl.c_str());
-    const auto reservation = image_ids.emplace(url, image_ids.size());
-    if(reservation.second)
-    {
-        images.emplace(reservation.first->second, Bitmap(url));
-    }
-    return reservation.first->second;
+    string url  = make_url(src, baseurl);
+    images[url] = Bitmap(url);
 }
 
-void test_container::get_image_size(uint_ptr image_id, size& sz)
+void test_container::get_image_size(const char* src, const char* baseurl, size& sz)
 {
-    auto& img = images.at(image_id);
-    sz        = {(pixel_t) img.width, (pixel_t) img.height};
+    string url = make_url(src, baseurl);
+    auto&  img = images[url];
+    sz         = {(pixel_t) img.width, (pixel_t) img.height};
 }
 
 void draw_image_pattern(canvas& cvs, const background_layer& bg, const Bitmap& img)
@@ -464,10 +341,11 @@ void draw_image_pattern(canvas& cvs, const background_layer& bg, const Bitmap& i
     cvs.restore();
 }
 
-void test_container::draw_image(uint_ptr hdc, const background_layer& bg, uint_ptr image_id, const clipping* /*clip*/)
+void test_container::draw_image(uint_ptr hdc, const background_layer& bg, const string& src, const string& base_url)
 {
-    auto& cvs = *(canvas*) hdc;
-    auto& img = images.at(image_id);
+    auto&  cvs = *(canvas*) hdc;
+    string url = make_url(src.c_str(), base_url.c_str());
+    auto&  img = images[url];
     if(!img)
     {
         return;
@@ -513,19 +391,19 @@ template <class Gradient> void draw_gradient(uint_ptr hdc, const background_laye
 }
 
 void test_container::draw_linear_gradient(uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::linear_gradient& gradient, const clipping* /*clip*/)
+                                          const background_layer::linear_gradient& gradient)
 {
     draw_gradient(hdc, layer, gradient);
 }
 
 void test_container::draw_radial_gradient(uint_ptr hdc, const background_layer& layer,
-                                          const background_layer::radial_gradient& gradient, const clipping* /*clip*/)
+                                          const background_layer::radial_gradient& gradient)
 {
     draw_gradient(hdc, layer, gradient);
 }
 
 void test_container::draw_conic_gradient(uint_ptr hdc, const background_layer& layer,
-                                         const background_layer::conic_gradient& gradient, const clipping* /*clip*/)
+                                         const background_layer::conic_gradient& gradient)
 {
     draw_gradient(hdc, layer, gradient);
 }

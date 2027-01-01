@@ -2,7 +2,6 @@
 #define LITEHTML_CSS_VALUES_H
 
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -32,9 +31,9 @@ namespace litehtml
         std::size_t             size = 0;
 
         template <std::size_t N>
-        css_values(const std::array<std::string_view, N>& _data) :
-            data(_data.data()),
-            size(_data.size())
+        css_values(const std::array<std::string_view, N>& data) :
+            data(data.data()),
+            size(data.size())
         {
         }
 
@@ -46,7 +45,7 @@ namespace litehtml
             {
                 if(data[i] == str)
                 {
-                    return static_cast<int>(i);
+                    return i;
                 }
             }
             return std::nullopt;
@@ -70,10 +69,10 @@ namespace litehtml
     // ==========================================================
     // CSS Property: display
     // ==========================================================
-    inline constexpr auto style_display_strings = split_css_values<21>(
+    inline constexpr auto style_display_strings = split_css_values<18>(
         "none;block;inline;inline-block;inline-table;list-item;table;table-caption;table-cell;table-column;"
         "table-column-group;table-footer-group;table-header-group;table-row;table-row-group;inline-text;flex;"
-        "inline-flex;grid;inline-grid;contents");
+        "inline-flex");
 
     enum style_display
     {
@@ -95,9 +94,6 @@ namespace litehtml
         display_inline_text,
         display_flex,
         display_inline_flex,
-        display_grid,
-        display_inline_grid,
-        display_contents,
     };
 
     // ==========================================================
@@ -173,7 +169,7 @@ namespace litehtml
     // ==========================================================
     // CSS Property: list-style-type
     // ==========================================================
-    inline constexpr auto list_style_type_strings = split_css_values<21>(
+    inline constexpr auto list_style_type_strings = split_css_values<22>(
         "none;circle;disc;square;armenian;cjk-ideographic;decimal;decimal-leading-zero;georgian;hebrew;hiragana;"
         "hiragana-iroha;katakana;katakana-iroha;lower-alpha;lower-greek;lower-latin;lower-roman;upper-alpha;"
         "upper-latin;upper-roman");
@@ -267,8 +263,7 @@ namespace litehtml
         border_style_groove,
         border_style_ridge,
         border_style_inset,
-        border_style_outset,
-        border_style_auto // only valid for outline-style
+        border_style_outset
     };
 
     // ==========================================================
@@ -300,7 +295,7 @@ namespace litehtml
     // CSS units
     // ==========================================================
     inline constexpr auto css_units_strings =
-        split_css_values<19>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch;lh;rlh");
+        split_css_values<17>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch");
 
     enum css_units : uint8_t // see css_length
     {
@@ -320,8 +315,6 @@ namespace litehtml
         css_units_vmax,
         css_units_rem,
         css_units_ch,
-        css_units_lh,
-        css_units_rlh,
     };
 
     // ==========================================================
@@ -377,48 +370,9 @@ namespace litehtml
     };
 
     // ==========================================================
-    // CSS Property: object-fit
-    // https://drafts.csswg.org/css-images-3/#the-object-fit
-    // ==========================================================
-    inline constexpr auto object_fit_strings = split_css_values<5>("fill;contain;cover;none;scale-down");
-
-    enum object_fit
-    {
-        object_fit_fill,
-        object_fit_contain,
-        object_fit_cover,
-        object_fit_none,
-        object_fit_scale_down,
-    };
-
-    // ==========================================================
-    // CSS Property: aspect-ratio
-    // https://drafts.csswg.org/css-sizing-4/#aspect-ratio
-    // ==========================================================
-    struct css_aspect_ratio
-    {
-        float numerator   = 0.0f;
-        float denominator = 1.0f;
-        bool  specified   = false;
-        bool  auto_ratio  = true;
-
-        bool has_ratio() const
-        {
-            // Replaced elements ignore degenerate ratios and use their natural ratio.
-            return specified && numerator > 0.0f && denominator > 0.0f && std::isfinite(numerator) &&
-                   std::isfinite(denominator);
-        }
-
-        float value() const
-        {
-            return has_ratio() ? numerator / denominator : 0.0f;
-        }
-    };
-
-    // ==========================================================
     // CSS Property: position
     // ==========================================================
-    inline constexpr auto element_position_strings = split_css_values<5>("static;relative;absolute;fixed;sticky");
+    inline constexpr auto element_position_strings = split_css_values<4>("static;relative;absolute;fixed");
 
     enum element_position
     {
@@ -426,41 +380,19 @@ namespace litehtml
         element_position_relative,
         element_position_absolute,
         element_position_fixed,
-        element_position_sticky,
-    };
-
-    inline constexpr auto css_direction_strings = split_css_values<2>("ltr;rtl");
-
-    enum css_direction
-    {
-        css_direction_ltr,
-        css_direction_rtl
     };
 
     // ==========================================================
     // CSS Property: align
     // ==========================================================
-    inline constexpr auto text_align_strings = split_css_values<6>("left;right;center;justify;start;end");
+    inline constexpr auto text_align_strings = split_css_values<4>("left;right;center;justify");
 
     enum text_align
     {
         text_align_left,
         text_align_right,
         text_align_center,
-        text_align_justify,
-        text_align_start,
-        text_align_end
-    };
-
-    // ==========================================================
-    // CSS Property: text-overflow
-    // ==========================================================
-    inline constexpr auto text_overflow_strings = split_css_values<2>("clip;ellipsis");
-
-    enum text_overflow
-    {
-        text_overflow_clip,
-        text_overflow_ellipsis
+        text_align_justify
     };
 
     // ==========================================================
@@ -490,40 +422,10 @@ namespace litehtml
         white_space_pre_wrap
     };
 
-    inline constexpr bool allows_soft_wrap(white_space ws)
-    {
-        return ws != white_space_nowrap && ws != white_space_pre;
-    }
-
-    // ==========================================================
-    // CSS Property: overflow-wrap (and legacy alias word-wrap)
-    // ==========================================================
-    inline constexpr auto overflow_wrap_strings = split_css_values<3>("normal;break-word;anywhere");
-
-    enum overflow_wrap
-    {
-        overflow_wrap_normal,
-        overflow_wrap_break_word,
-        overflow_wrap_anywhere
-    };
-
-    // ==========================================================
-    // CSS Property: word-break
-    // ==========================================================
-    inline constexpr auto word_break_strings = split_css_values<4>("normal;break-all;keep-all;break-word");
-
-    enum word_break
-    {
-        word_break_normal,
-        word_break_break_all,
-        word_break_keep_all,
-        word_break_break_word
-    };
-
     // ==========================================================
     // CSS Property: overflow
     // ==========================================================
-    inline constexpr auto overflow_strings = split_css_values<5>("visible;hidden;scroll;auto;clip");
+    inline constexpr auto overflow_strings = split_css_values<6>("visible;hidden;scroll;auto;no-display;no-content");
 
     enum overflow
     {
@@ -531,13 +433,9 @@ namespace litehtml
         overflow_hidden,
         overflow_scroll,
         overflow_auto,
-        overflow_clip
+        overflow_no_display,
+        overflow_no_content
     };
-
-    constexpr bool is_scrollable_overflow(overflow value)
-    {
-        return value == overflow_hidden || value == overflow_scroll || value == overflow_auto;
-    }
 
     // ==========================================================
     // CSS Property: background-size
@@ -549,55 +447,6 @@ namespace litehtml
         background_size_auto, // must be first, see parse_bg_size
         background_size_cover,
         background_size_contain,
-    };
-
-    // ==========================================================
-    // CSS Property: mask-mode
-    // https://drafts.csswg.org/css-masking-1/#propdef-mask-mode
-    // ==========================================================
-    inline constexpr auto mask_mode_strings = split_css_values<3>("alpha;luminance;match-source");
-
-    enum mask_mode
-    {
-        mask_mode_alpha,
-        mask_mode_luminance,
-        mask_mode_match_source,
-    };
-
-    // ==========================================================
-    // CSS Property: mask-composite
-    // https://drafts.csswg.org/css-masking-1/#propdef-mask-composite
-    // ==========================================================
-    inline constexpr auto mask_composite_strings = split_css_values<4>("add;subtract;intersect;exclude");
-
-    enum mask_composite
-    {
-        mask_composite_add,
-        mask_composite_subtract,
-        mask_composite_intersect,
-        mask_composite_exclude,
-    };
-
-    // ==========================================================
-    // CSS Properties: mask-clip, mask-origin
-    // https://drafts.csswg.org/css-masking-1/#propdef-mask-clip
-    // https://drafts.csswg.org/css-masking-1/#propdef-mask-origin
-    // ==========================================================
-    inline constexpr auto mask_box_strings =
-        split_css_values<6>("border-box;padding-box;content-box;fill-box;stroke-box;view-box");
-    // mask-clip additionally accepts no-clip
-    inline constexpr auto mask_clip_strings =
-        split_css_values<7>("border-box;padding-box;content-box;fill-box;stroke-box;view-box;no-clip");
-
-    enum mask_box
-    {
-        mask_box_border,
-        mask_box_padding,
-        mask_box_content,
-        mask_box_fill,
-        mask_box_stroke,
-        mask_box_view,
-        mask_box_no_clip,
     };
 
     // ==========================================================
@@ -613,26 +462,6 @@ namespace litehtml
     };
 
     // ==========================================================
-    // CSS Property: pointer-events
-    // ==========================================================
-    inline constexpr auto pointer_events_strings = split_css_values<10>(
-        "auto;none;visiblepainted;visiblefill;visiblestroke;visible;painted;fill;stroke;all");
-
-    enum pointer_events
-    {
-        pointer_events_auto,
-        pointer_events_none,
-        pointer_events_visible_painted,
-        pointer_events_visible_fill,
-        pointer_events_visible_stroke,
-        pointer_events_visible,
-        pointer_events_painted,
-        pointer_events_fill,
-        pointer_events_stroke,
-        pointer_events_all,
-    };
-
-    // ==========================================================
     // CSS Property: border-collapse
     // ==========================================================
     inline constexpr auto border_collapse_strings = split_css_values<2>("collapse;separate");
@@ -641,28 +470,6 @@ namespace litehtml
     {
         border_collapse_collapse,
         border_collapse_separate,
-    };
-
-    // ==========================================================
-    // CSS Property: table-layout
-    // ==========================================================
-    inline constexpr auto table_layout_strings = split_css_values<2>("auto;fixed");
-
-    enum table_layout
-    {
-        table_layout_auto,
-        table_layout_fixed,
-    };
-
-    // ==========================================================
-    // CSS Property: empty-cells
-    // ==========================================================
-    inline constexpr auto empty_cells_strings = split_css_values<2>("show;hide");
-
-    enum empty_cells
-    {
-        empty_cells_show,
-        empty_cells_hide,
     };
 
     // ==========================================================
@@ -683,25 +490,29 @@ namespace litehtml
 
     // ==========================================================
     // CSS Property: appearance
-    // https://drafts.csswg.org/css-ui-4/#appearance-switching
     // ==========================================================
-    inline constexpr auto appearance_strings = split_css_values<2>("none;auto");
+    inline constexpr auto appearance_strings = split_css_values<17>(
+        "none;auto;menulist-button;textfield;button;checkbox;listbox;menulist;meter;progress-bar;push-button;radio;"
+        "searchfield;slider-horizontal;square-button;textarea");
 
     enum appearance
     {
         appearance_none,
         appearance_auto,
-    };
-
-    // ==========================================================
-    // CSS Property: box-decoration-break
-    // ==========================================================
-    inline constexpr auto box_decoration_break_strings = split_css_values<2>("slice;clone");
-
-    enum box_decoration_break
-    {
-        box_decoration_break_slice,
-        box_decoration_break_clone,
+        appearance_menulist_button,
+        appearance_textfield,
+        appearance_button,
+        appearance_checkbox,
+        appearance_listbox,
+        appearance_menulist,
+        appearance_meter,
+        appearance_progress_bar,
+        appearance_push_button,
+        appearance_radio,
+        appearance_searchfield,
+        appearance_slider_horizontal,
+        appearance_square_button,
+        appearance_textarea,
     };
 
     // ==========================================================
@@ -730,21 +541,6 @@ namespace litehtml
         media_type_print,
         media_type_screen,
         media_type_first_deprecated
-    };
-
-    // https://drafts.csswg.org/mediaqueries/#hover
-    enum media_hover
-    {
-        media_hover_none,
-        media_hover_hover
-    };
-
-    // https://drafts.csswg.org/mediaqueries/#pointer
-    enum media_pointer
-    {
-        media_pointer_none,
-        media_pointer_coarse,
-        media_pointer_fine
     };
 
     // ==========================================================
@@ -792,16 +588,12 @@ namespace litehtml
         flex_justify_content_right,
         flex_justify_content_space_evenly,
         flex_justify_content_stretch,
-        flex_justify_content_unsafe = 0x400,
-        flex_justify_content_safe   = 0x800,
     };
 
 #define self_position_vals "center;start;end;self-start;self-end;flex-start;flex-end"
     inline constexpr auto self_position_strings = split_css_values<7>(self_position_vals);
     inline constexpr auto flex_align_items_strings =
         split_css_values<11>("auto;normal;stretch;baseline;" self_position_vals);
-    inline constexpr auto justify_align_items_strings =
-        split_css_values<13>("auto;normal;stretch;baseline;" self_position_vals ";left;right");
 
     enum flex_align_items
     {
@@ -817,8 +609,6 @@ namespace litehtml
         flex_align_items_self_end,
         flex_align_items_flex_start,
         flex_align_items_flex_end,
-        flex_align_items_left,
-        flex_align_items_right,
 
         flex_align_items_first  = 0x100,
         flex_align_items_last   = 0x200,
@@ -829,8 +619,8 @@ namespace litehtml
     // ==========================================================
     // CSS Property: flex-align-content
     // ==========================================================
-    inline constexpr auto flex_align_content_strings = split_css_values<10>(
-        "flex-start;start;flex-end;end;center;space-between;space-around;stretch;normal;space-evenly");
+    inline constexpr auto flex_align_content_strings =
+        split_css_values<8>("flex-start;start;flex-end;end;center;space-between;space-around;stretch");
 
     enum flex_align_content
     {
@@ -841,23 +631,7 @@ namespace litehtml
         flex_align_content_center,
         flex_align_content_space_between,
         flex_align_content_space_around,
-        flex_align_content_stretch,
-        flex_align_content_normal,
-        flex_align_content_space_evenly,
-        flex_align_content_unsafe = 0x400,
-        flex_align_content_safe   = 0x800,
-    };
-
-    inline constexpr auto sizing_auto_strings = split_css_values<4>("auto;min-content;max-content;fit-content");
-    inline constexpr auto sizing_none_strings = split_css_values<4>("none;min-content;max-content;fit-content");
-
-    enum sizing_value
-    {
-        sizing_auto,
-        sizing_min_content,
-        sizing_max_content,
-        sizing_fit_content,
-        sizing_fit_content_function
+        flex_align_content_stretch
     };
 
     // ==========================================================
@@ -883,72 +657,6 @@ namespace litehtml
     {
         caption_side_top,
         caption_side_bottom
-    };
-
-    // ==========================================================
-    // CSS Property: mix-blend-mode
-    // https://drafts.fxtf.org/compositing-1/#mix-blend-mode
-    // ==========================================================
-    inline constexpr auto mix_blend_mode_strings = split_css_values<18>(
-        "normal;multiply;screen;overlay;darken;lighten;color-dodge;color-burn;hard-light;soft-light;difference;"
-        "exclusion;hue;saturation;color;luminosity;plus-darker;plus-lighter");
-
-    enum mix_blend_mode
-    {
-        mix_blend_mode_normal,
-        mix_blend_mode_multiply,
-        mix_blend_mode_screen,
-        mix_blend_mode_overlay,
-        mix_blend_mode_darken,
-        mix_blend_mode_lighten,
-        mix_blend_mode_color_dodge,
-        mix_blend_mode_color_burn,
-        mix_blend_mode_hard_light,
-        mix_blend_mode_soft_light,
-        mix_blend_mode_difference,
-        mix_blend_mode_exclusion,
-        mix_blend_mode_hue,
-        mix_blend_mode_saturation,
-        mix_blend_mode_color,
-        mix_blend_mode_luminosity,
-        mix_blend_mode_plus_darker,
-        mix_blend_mode_plus_lighter
-    };
-
-    // ==========================================================
-    // CSS Property: container-type
-    // ==========================================================
-    inline constexpr auto container_type_strings = split_css_values<4>("normal;none;size;inline-size");
-
-    enum container_type
-    {
-        container_type_normal,
-        container_type_none,
-        container_type_size,
-        container_type_inline_size,
-    };
-
-    // ==========================================================
-    // CSS Property: column-fill
-    // ==========================================================
-    inline constexpr auto column_fill_strings = split_css_values<3>("auto;balance;balance-all");
-
-    enum column_fill
-    {
-        column_fill_auto,
-        column_fill_balance,
-        column_fill_balance_all,
-    };
-
-    // ==========================================================
-    // CSS Property: column-span
-    // ==========================================================
-    inline constexpr auto column_span_strings = split_css_values<2>("none;all");
-
-    enum column_span
-    {
-        column_span_none,
-        column_span_all,
     };
 
     // ==========================================================

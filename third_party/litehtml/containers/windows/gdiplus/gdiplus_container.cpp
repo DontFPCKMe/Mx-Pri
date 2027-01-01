@@ -230,10 +230,9 @@ static void draw_vert_border(Graphics& graphics, const border& border, litehtml:
     }
 }
 
-void gdiplus_container::draw_borders(uint_ptr hdc, const borders& borders, const position& draw_pos, bool root,
-                                     const litehtml::clipping* clip)
+void gdiplus_container::draw_borders(uint_ptr hdc, const borders& borders, const position& draw_pos, bool root)
 {
-    apply_clip((HDC) hdc, clip);
+    apply_clip((HDC) hdc);
     Graphics graphics((HDC) hdc);
 
     if(borders.left.width != 0)

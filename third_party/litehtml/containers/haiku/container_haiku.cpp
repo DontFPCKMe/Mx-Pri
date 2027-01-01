@@ -6,8 +6,6 @@
  */
 #include "container_haiku.h"
 
-#include <algorithm>
-#include <cmath>
 #include <string>
 #include <iostream>
 #include <fstream>
@@ -119,13 +117,9 @@ void LiteHtmlView::GetPreferredSize(float* width, float* height)
     }
 }
 
-litehtml::uint_ptr LiteHtmlView::create_font(const litehtml::font_description& exact_descr,
-                                             const litehtml::document* doc, litehtml::font_metrics* fm)
+litehtml::uint_ptr LiteHtmlView::create_font(const litehtml::font_description& descr, const litehtml::document* doc,
+                                             litehtml::font_metrics* fm)
 {
-    // This container renders whole-pixel font sizes.
-    litehtml::font_description descr = exact_descr;
-    descr.size                       = std::round(descr.size.value());
-
     // std::cout << "create_font" << std::endl;
     litehtml::string_vector fonts;
     litehtml::split_string(descr.family, fonts, ",");
@@ -249,7 +243,8 @@ litehtml::pixel_t LiteHtmlView::text_width(const char* text, litehtml::uint_ptr 
     return fnt->StringWidth(text);
 }
 
-void LiteHtmlView::draw_text(litehtml::uint_ptr hdc, const char* text, const litehtml::draw_text_opt& opt)
+void LiteHtmlView::draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
+                             litehtml::web_color color, const litehtml::position& pos)
 {
     // std::cout << "draw_text" << std::endl;
     if(!text)
@@ -260,13 +255,12 @@ void LiteHtmlView::draw_text(litehtml::uint_ptr hdc, const char* text, const lit
     {
         return;
     }
-    BFont* fnt = (BFont*) opt.font;
+    BFont* fnt = (BFont*) hFont;
 
-    // std::cout << "    left: " << +opt.pos.left() << ", top: " << +opt.pos.top() << std::endl;
-    // std::cout << "    RGBA: " << +opt.color.red << "," << +opt.color.green << "," << +opt.color.blue << ","
-    //           << +opt.color.alpha << std::endl;
-    // std::cout << "    Font size: " << +fnt->Size() << std::endl;
-    // std::cout << "    Text: " << text << std::endl;
+    // std::cout << "    left: " << +pos.left() << ", top: " << +pos.top() << std::endl;
+    // std::cout << "    RGBA: " << +color.red << "," << +color.green << "," << +color.blue << "," << +color.alpha <<
+    // std::endl; std::cout << "    Font size: " << +fnt->Size() << std::endl; std::cout << "    Text: " << text <<
+    // std::endl;
     BRect bounds(Bounds());
 
     // FillRect(bounds,B_SOLID_LOW);
@@ -277,9 +271,9 @@ void LiteHtmlView::draw_text(litehtml::uint_ptr hdc, const char* text, const lit
 
     font_height fh;
     fnt->GetHeight(&fh);
-    int baseline = fh.ascent + fh.descent; // + 10;
-    int leftbase = 0;                      // 10;
-    MovePenTo(opt.pos.left() + leftbase, opt.pos.top() + baseline);
+    int baseline = fh.ascent + fh.descent;                  // + 10;
+    int leftbase = 0;                                       // 10;
+    MovePenTo(pos.left() + leftbase, pos.top() + baseline); // leftTop.x,leftTop.y);
     SetFont(fnt);
     // SetFont(be_plain_font);
     rgb_color clr = ui_color(B_DOCUMENT_TEXT_COLOR);
@@ -290,10 +284,10 @@ void LiteHtmlView::draw_text(litehtml::uint_ptr hdc, const char* text, const lit
     clr.green = 40;
     */
 
-    clr.red   = opt.color.red;
-    clr.green = opt.color.green;
-    clr.blue  = opt.color.blue;
-    clr.alpha = opt.color.alpha;
+    clr.red   = color.red;
+    clr.green = color.green;
+    clr.blue  = color.blue;
+    clr.alpha = color.alpha;
 
     // std::cout << "    Final RGBA: " << +clr.red << "," << +clr.green << "," << +clr.blue << "," << +clr.alpha <<
     // std::endl;
@@ -327,36 +321,31 @@ const char* LiteHtmlView::get_default_font_name() const
     return cp;
 }
 
-void LiteHtmlView::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker,
-                                    const litehtml::clipping* clip)
+void LiteHtmlView::draw_list_marker(litehtml::uint_ptr hdc, const litehtml::list_marker& marker)
 {
     std::cout << "draw_list_marker" << std::endl;
-    if(marker.image_id)
+    if(!marker.image.empty())
     {
         std::cout << "    image marker" << std::endl;
     }
 }
 
-litehtml::uint_ptr LiteHtmlView::load_image(const std::string& src, const std::string& baseurl, bool redraw_on_ready)
+void LiteHtmlView::load_image(const char* src, const char* baseurl, bool redraw_on_ready)
 {
     std::cout << "load_image" << std::endl;
 
     std::string url;
-    make_url(src.c_str(), baseurl.c_str(), url);
-    const auto reservation = m_image_ids.emplace(url, m_image_ids.size());
-    const auto image_id    = reservation.first->second;
-    if(reservation.second)
+    make_url(src, baseurl, url);
+    if(m_images.find(url.c_str()) == m_images.end())
     {
-        m_images.emplace(image_id, nullptr);
         BEntry entry(url.c_str(), true);
         if(entry.Exists())
         {
             std::cout << "    Loading bitmap from file" << std::endl;
-            BBitmap* img          = BTranslationUtils::GetBitmap(url.c_str());
-            m_images.at(image_id) = img;
+            BBitmap* img  = BTranslationUtils::GetBitmap(url.c_str());
+            m_images[url] = img;
         }
     }
-    return image_id;
 }
 
 void LiteHtmlView::make_url(const char* url, const char* basepath, std::string& out)
@@ -403,37 +392,46 @@ void LiteHtmlView::set_base_url(const char* base_url)
     //}
 }
 
-void LiteHtmlView::get_image_size(litehtml::uint_ptr image_id, litehtml::size& sz)
+void LiteHtmlView::get_image_size(const char* src, const char* baseurl, litehtml::size& sz)
 {
     std::cout << "get_image_size" << std::endl;
-    sz        = {};
-    auto* img = m_images.at(image_id);
-    if(img)
+    std::string url;
+    make_url(src, NULL, url);
+    const auto& miter(m_images.find(url.c_str()));
+    if(m_images.end() != miter)
     {
-        BRect size = img->Bounds();
-        sz.width   = size.Width();
-        sz.height  = size.Height();
+        BBitmap* img  = (BBitmap*) miter->second;
+        BRect    size = img->Bounds();
+        sz.width      = size.Width();
+        sz.height     = size.Height();
         std::cout << "    width: " << +sz.width << ", height: " << +sz.height << std::endl;
     }
 }
 
-void LiteHtmlView::draw_image(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                              litehtml::uint_ptr image_id, const litehtml::clipping* clip)
+void LiteHtmlView::draw_image(litehtml::uint_ptr hdc, const litehtml::background_layer& layer, const std::string& url,
+                              const std::string& base_url)
 {
-    draw_image(hdc, image_id, layer.border_box);
+    draw_image(hdc, url.c_str(), base_url.c_str(), layer.border_box);
 }
 
-void LiteHtmlView::draw_image(litehtml::uint_ptr hdc, litehtml::uint_ptr image_id, const litehtml::position& pos)
+void LiteHtmlView::draw_image(litehtml::uint_ptr hdc, const char* src, const char* baseurl,
+                              const litehtml::position& pos)
 {
-    auto* img = m_images.at(image_id);
-    if(img)
+    std::string url;
+    make_url(src, baseurl, url);
+    const auto& img = m_images.find(url.c_str());
+    if(img != m_images.end())
     {
-        DrawBitmap(img, BPoint(pos.x, pos.y)); // TODO support scaling
+        if(img->second)
+        {
+            DrawBitmap(img->second, BPoint(pos.x, pos.y)); // TODO support scaling
+            // draw_txdib(cr, img->second.get(), pos.x, pos.y, pos.width, pos.height);
+        }
     }
 }
 
 void LiteHtmlView::draw_solid_fill(litehtml::uint_ptr hdc, const litehtml::background_layer& layer,
-                                   const litehtml::web_color& color, const litehtml::clipping* clip)
+                                   const litehtml::web_color& color)
 {
     SetHighColor(color.red, color.green, color.blue);
     FillRect(BRect(BPoint(layer.border_box.left(), layer.border_box.top()),
@@ -441,7 +439,7 @@ void LiteHtmlView::draw_solid_fill(litehtml::uint_ptr hdc, const litehtml::backg
 }
 
 void LiteHtmlView::draw_borders(litehtml::uint_ptr hdc, const litehtml::borders& borders,
-                                const litehtml::position& draw_pos, bool root, const litehtml::clipping* clip)
+                                const litehtml::position& draw_pos, bool root)
 {
     std::cout << "draw_borders" << std::endl;
     int bdr_top    = 0;
@@ -478,149 +476,19 @@ void LiteHtmlView::draw_borders(litehtml::uint_ptr hdc, const litehtml::borders&
     }
 }
 
-void LiteHtmlView::draw_combobox_marker(litehtml::uint_ptr /*hdc*/, const litehtml::position& pos,
-                                        const litehtml::web_color& color, const litehtml::clipping* /*clip*/)
-{
-    const float stroke = std::max(1.0f, std::round(pos.height.value() / 3.0f));
-    const float inset  = stroke / 2.0f;
-
-    SetPenSize(stroke);
-    SetHighColor(color.red, color.green, color.blue, color.alpha);
-
-    const BPoint top_left(pos.left().value() + inset, pos.top().value() + inset);
-    const BPoint bottom_center(pos.left().value() + pos.width.value() / 2.0f, pos.bottom().value() - inset);
-    const BPoint top_right(pos.right().value() - inset, pos.top().value() + inset);
-    StrokeLine(top_left, bottom_center);
-    StrokeLine(bottom_center, top_right);
-}
-
-void LiteHtmlView::draw_checkbox(litehtml::uint_ptr /*hdc*/, const litehtml::position& pos, bool checked, bool disabled,
-                                 const litehtml::clipping* /*clip*/)
-{
-    const float side = std::min(pos.width.value(), pos.height.value());
-    if(side <= 0.0f)
-    {
-        return;
-    }
-    const float left   = pos.left().value() + (pos.width.value() - side) / 2.0f;
-    const float top    = pos.top().value() + (pos.height.value() - side) / 2.0f;
-    const float right  = left + side;
-    const float bottom = top + side;
-
-    if(disabled)
-    {
-        SetHighColor(192, 192, 192, 255);
-    } else if(checked)
-    {
-        SetHighColor(11, 94, 215, 255);
-    } else
-    {
-        SetHighColor(118, 118, 118, 255);
-    }
-    FillRect(BRect(BPoint(left, top), BPoint(right, bottom)));
-
-    if(side > 2.0f)
-    {
-        if(disabled)
-        {
-            SetHighColor(checked ? 192 : 242, checked ? 192 : 242, checked ? 192 : 242, 255);
-        } else if(checked)
-        {
-            SetHighColor(11, 94, 215, 255);
-        } else
-        {
-            SetHighColor(255, 255, 255, 255);
-        }
-        FillRect(BRect(BPoint(left + 1.0f, top + 1.0f), BPoint(right - 1.0f, bottom - 1.0f)));
-
-        if(checked)
-        {
-            const float inner  = side - 2.0f;
-            const float stroke = std::max(1.0f, std::round(inner / 7.0f));
-            const float inset  = stroke / 2.0f + std::round(inner / 8.0f);
-            const float x1     = left + 1.0f + inset;
-            const float x2     = right - 1.0f - inset;
-            const float y1     = top + 1.0f + inset;
-            const float y2     = bottom - 1.0f - inset;
-            const float width  = x2 - x1;
-            const float height = y2 - y1;
-            if(width > 0.0f && height > 0.0f)
-            {
-                SetPenSize(stroke);
-                if(disabled)
-                {
-                    SetHighColor(242, 242, 242, 255);
-                } else
-                {
-                    SetHighColor(255, 255, 255, 255);
-                }
-                const BPoint start(x1, y1 + height * 0.55f);
-                const BPoint corner(x1 + width * 0.35f, y2);
-                const BPoint end(x2, y1);
-                StrokeLine(start, corner);
-                StrokeLine(corner, end);
-            }
-        }
-    }
-}
-
-void LiteHtmlView::draw_radio(litehtml::uint_ptr /*hdc*/, const litehtml::position& pos, bool checked, bool disabled,
-                              const litehtml::clipping* /*clip*/)
-{
-    const float side = std::min(pos.width.value(), pos.height.value());
-    if(side <= 0.0f)
-    {
-        return;
-    }
-    const float left   = pos.left().value() + (pos.width.value() - side) / 2.0f;
-    const float top    = pos.top().value() + (pos.height.value() - side) / 2.0f;
-    const float right  = left + side;
-    const float bottom = top + side;
-
-    if(disabled)
-    {
-        SetHighColor(192, 192, 192, 255);
-    } else if(checked)
-    {
-        SetHighColor(11, 94, 215, 255);
-    } else
-    {
-        SetHighColor(118, 118, 118, 255);
-    }
-    FillEllipse(BRect(BPoint(left, top), BPoint(right, bottom)));
-
-    if(side > 2.0f)
-    {
-        if(disabled)
-        {
-            SetHighColor(242, 242, 242, 255);
-        } else
-        {
-            SetHighColor(255, 255, 255, 255);
-        }
-        FillEllipse(BRect(BPoint(left + 1.0f, top + 1.0f), BPoint(right - 1.0f, bottom - 1.0f)));
-
-        if(checked)
-        {
-            const float inner    = side - 2.0f;
-            const float diameter = inner / 2.0f;
-            const float inset    = (inner - diameter) / 2.0f;
-            if(disabled)
-            {
-                SetHighColor(192, 192, 192, 255);
-            } else
-            {
-                SetHighColor(11, 94, 215, 255);
-            }
-            FillEllipse(BRect(BPoint(left + 1.0f + inset, top + 1.0f + inset),
-                              BPoint(right - 1.0f - inset, bottom - 1.0f - inset)));
-        }
-    }
-}
-
 void LiteHtmlView::transform_text(std::string& text, litehtml::text_transform tt)
 {
     std::cout << "transform_text" << std::endl;
+}
+
+void LiteHtmlView::set_clip(const litehtml::position& pos, const litehtml::border_radiuses& bdr_radius)
+{
+    std::cout << "set_clip" << std::endl;
+}
+
+void LiteHtmlView::del_clip()
+{
+    std::cout << "del_clip" << std::endl;
 }
 
 std::shared_ptr<litehtml::element> LiteHtmlView::create_element(const char* tag_name, const std::string& attributes,
@@ -645,10 +513,6 @@ void LiteHtmlView::get_media_features(litehtml::media_features& media) const
     media.monochrome    = 0;
     media.color_index   = 256;
     media.resolution    = 96;
-    media.hover         = litehtml::media_hover_hover;
-    media.any_hover     = litehtml::media_hover_hover;
-    media.pointer       = litehtml::media_pointer_fine;
-    media.any_pointer   = litehtml::media_pointer_fine;
 }
 
 void LiteHtmlView::link(const std::shared_ptr<litehtml::document>& ptr, const litehtml::element::ptr& el)

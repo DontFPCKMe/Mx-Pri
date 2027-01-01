@@ -44,11 +44,16 @@ jobs:
 
       - name: Ensure litehtml native dependency
         run: |
-          if [ ! -f third_party/litehtml/CMakeLists.txt ]; then
-            git submodule update --init --recursive || {
-              rm -rf third_party/litehtml
-              git clone --depth 1 --recurse-submodules https://github.com/litehtml/litehtml.git third_party/litehtml
-            }
+          LITEHTML_REV="d4cbcba78e408bedc5f305459e37e5c2ceef0af3"
+          if [ ! -f third_party/litehtml/CMakeLists.txt ] || ! grep -q "css_w" third_party/litehtml/include/litehtml/element.h 2>/dev/null; then
+            rm -rf third_party/litehtml
+            mkdir -p third_party/litehtml
+            git -C third_party/litehtml init
+            git -C third_party/litehtml remote add origin https://github.com/litehtml/litehtml.git
+            git -C third_party/litehtml fetch --depth 1 origin "$LITEHTML_REV"
+            git -C third_party/litehtml checkout FETCH_HEAD
+            git -C third_party/litehtml submodule update --init --recursive --depth 1
+            rm -rf third_party/litehtml/.git
           fi
 
       - name: Set up JDK 21

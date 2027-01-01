@@ -4,11 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 #include <map>
-#include <utility>
+#include <list>
 #include <variant>
 #include <algorithm>
 #include "css_values.h"
@@ -21,12 +20,11 @@ namespace litehtml
     class document;
     class element;
 
-    using string_map      = std::map<std::string, std::string>;
-    using attributes_list = std::vector<std::pair<std::string, std::string>>;
-    using elements_list   = std::vector<std::shared_ptr<element>>;
-    using int_vector      = std::vector<int>;
-    using string_vector   = std::vector<std::string>;
-    using pixel_vector    = std::vector<pixel_t>;
+    using string_map    = std::map<std::string, std::string>;
+    using elements_list = std::list<std::shared_ptr<element>>;
+    using int_vector    = std::vector<int>;
+    using string_vector = std::vector<std::string>;
+    using pixel_vector  = std::vector<pixel_t>;
 
     template <class... Types> struct variant : std::variant<Types...>
     {
@@ -53,30 +51,23 @@ namespace litehtml
         limited_quirks_mode
     };
 
-    // Keyboard modifiers held during a mouse event. The values form a bitmask.
-    enum mouse_modifiers : std::uint32_t
+    struct rendered_width
     {
-        mouse_modifier_none  = 0,
-        mouse_modifier_shift = 1u << 0u,
-        mouse_modifier_ctrl  = 1u << 1u,
-        mouse_modifier_all   = mouse_modifier_shift | mouse_modifier_ctrl,
+        pixel_t natural_width = 0_px; // The width required to render the element without additional word wrapping.
+        pixel_t min_width     = 0_px; // The minimum width the element can be rendered
+
+        void merge(const rendered_width& other)
+        {
+            natural_width = std::max(natural_width, other.natural_width);
+            min_width     = std::max(min_width, other.min_width);
+        }
+
+        void reset()
+        {
+            natural_width = 0_px;
+            min_width     = 0_px;
+        }
     };
-
-    inline mouse_modifiers operator|(mouse_modifiers a, mouse_modifiers b)
-    {
-        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
-    }
-
-    inline mouse_modifiers operator&(mouse_modifiers a, mouse_modifiers b)
-    {
-        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
-    }
-
-    // True when the flag is set in the modifier bitmask.
-    inline bool has_modifier(mouse_modifiers value, mouse_modifiers flag)
-    {
-        return (value & flag) != mouse_modifier_none;
-    }
 
     using byte    = unsigned char;
     using ucode_t = unsigned int;
@@ -95,74 +86,6 @@ namespace litehtml
         pixel_t height() const
         {
             return top + bottom;
-        }
-    };
-
-    // CSS 2.1 8.3.1: adjoining margins collapse to the largest positive margin plus the most
-    // negative one, so only positive margins use the maximum and only negative ones the minimum.
-    inline pixel_t collapse_margins(pixel_t a, pixel_t b)
-    {
-        if(a < 0_px && b < 0_px)
-        {
-            return std::min(a, b);
-        }
-        if(a > 0_px && b > 0_px)
-        {
-            return std::max(a, b);
-        }
-        return a + b;
-    }
-
-    // An aggregate of adjoining margins. Folding margins pairwise loses one of the two extremes
-    // once opposite signs have been combined, so keep both components until the final value is
-    // needed.
-    struct collapsed_margin
-    {
-        pixel_t positive = 0_px;
-        pixel_t negative = 0_px;
-
-        void add(pixel_t margin)
-        {
-            if(margin > 0_px)
-            {
-                if(margin > positive)
-                {
-                    positive = margin;
-                }
-            } else if(margin < 0_px)
-            {
-                if(margin < negative)
-                {
-                    negative = margin;
-                }
-            }
-        }
-
-        void add(const collapsed_margin& other)
-        {
-            if(other.positive > positive)
-            {
-                positive = other.positive;
-            }
-            if(other.negative < negative)
-            {
-                negative = other.negative;
-            }
-        }
-
-        pixel_t value() const
-        {
-            return positive + negative;
-        }
-
-        bool operator==(const collapsed_margin& other) const
-        {
-            return positive == other.positive && negative == other.negative;
-        }
-
-        bool operator!=(const collapsed_margin& other) const
-        {
-            return !(*this == other);
         }
     };
 
@@ -265,13 +188,10 @@ namespace litehtml
 
         void round()
         {
-            // Keep pixel snapping invariant under integer scroll offsets, including across zero.
-            const auto round_edge = [](float edge) { return static_cast<float>(std::floor(edge + 0.5)); };
-
-            width  = round_edge(right().value()) - round_edge(x.value());
-            height = round_edge(bottom().value()) - round_edge(y.value());
-            x      = round_edge(x.value());
-            y      = round_edge(y.value());
+            x      = std::round(x.value());
+            y      = std::round(y.value());
+            width  = std::round(width.value());
+            height = std::round(height.value());
         }
 
         position& operator=(const size& sz)
@@ -356,63 +276,19 @@ namespace litehtml
         {
             return (_x >= left() && _x < right() && _y >= top() && _y < bottom());
         }
-
-        void add_bounds(const position& box)
-        {
-            if(empty())
-            {
-                x      = box.x;
-                y      = box.y;
-                width  = box.width;
-                height = box.height;
-            } else
-            {
-                pixel_t x2 = std::max(right(), box.right());
-                pixel_t y2 = std::max(bottom(), box.bottom());
-                x          = std::min(x, box.x);
-                y          = std::min(y, box.y);
-                width      = x2 - x;
-                height     = y2 - y;
-            }
-        }
     };
 
     struct scroll_values
     {
         pixel_t  dx;
         pixel_t  dy;
-        position scroll_box; // Padding-box repaint area in document coordinates.
-        bool     prevent_document_scroll = false;
+        position scroll_box;
 
         scroll_values()
         {
             dx = 0_px;
             dy = 0_px;
         }
-    };
-
-    // Keyboard scroll commands accepted by document::scroll().
-    enum class scroll_type
-    {
-        up,
-        down,
-        left,
-        right,
-        page_up,
-        page_down,
-        home,
-        end
-    };
-
-    // Vertical alignment applied by element::ensure_visible() when it scrolls a scroll container.
-    enum class scroll_alignment
-    {
-        // Align the element's top edge with the scrollport top edge (URL fragment navigation).
-        top,
-        // Scroll the minimum needed to reveal the element: nothing when it is fully visible,
-        // the bottom edge when it is below the scrollport, the top edge when it is above
-        // (keyboard focus).
-        nearest
     };
 
     struct font_metrics
@@ -429,8 +305,6 @@ namespace litehtml
         pixel_t x_height;
         // Width of the symbol 0
         pixel_t ch_width;
-        // Computed line height in pixels (used by the lh/rlh CSS units).
-        pixel_t line_height = 0_px;
         // True to call draw text function for spaces. If False, just use space width without draw.
         bool draw_spaces = true;
         // The baseline shift for subscripts.
@@ -458,7 +332,6 @@ namespace litehtml
         draw_block,
         draw_floats,
         draw_inlines,
-        draw_outline,
         draw_positioned,
     };
 
@@ -474,20 +347,10 @@ namespace litehtml
 
         enum cbc_size_mode
         {
-            size_mode_normal            = 0x00,
-            size_mode_exact_width       = 0x01,
-            size_mode_exact_height      = 0x02,
-            size_mode_content           = 0x04,
-            size_mode_ignore_css_height = 0x08,
-            size_mode_measure_height    = 0x10,
-            // The exact height supplied by the parent is a used size, but is not a definite
-            // percentage base for descendants (e.g. a flex item with an indefinite flex basis).
-            size_mode_indefinite_height = 0x20,
-            // The exact width/height supplied by the parent comes from box-alignment stretch
-            // (grid or flex).
-            size_mode_alignment_stretch = 0x40,
-            // The exact width is an unclamped natural-width probe, not the final used width.
-            size_mode_measure_width = 0x80,
+            size_mode_normal       = 0x00,
+            size_mode_exact_width  = 0x01,
+            size_mode_exact_height = 0x02,
+            size_mode_content      = 0x04,
         };
 
         struct typed_pixel
@@ -517,37 +380,17 @@ namespace litehtml
             typed_pixel& operator=(const typed_pixel& v) = default;
         };
 
-        typed_pixel width                  = {0_px, cbc_value_type_auto}; // width of the containing block
-        typed_pixel render_width           = {0_px, cbc_value_type_auto};
-        pixel_t     unclamped_render_width = 0_px; // render_width before min/max-width are applied
-        typed_pixel min_width              = {0_px, cbc_value_type_none};
-        typed_pixel max_width              = {0_px, cbc_value_type_none};
+        typed_pixel width        = {0_px, cbc_value_type_auto}; // width of the containing block
+        typed_pixel render_width = {0_px, cbc_value_type_auto};
+        typed_pixel min_width    = {0_px, cbc_value_type_none};
+        typed_pixel max_width    = {0_px, cbc_value_type_none};
 
         typed_pixel height     = {0_px, cbc_value_type_auto}; // height of the containing block
         typed_pixel min_height = {0_px, cbc_value_type_none};
         typed_pixel max_height = {0_px, cbc_value_type_none};
-        // Percentage-height base after skipping eligible auto-height ancestors in quirks mode.
-        typed_pixel quirks_height = {0_px, cbc_value_type_auto};
-        // The height has a used value, but is indefinite as a percentage base for descendants.
-        bool height_indefinite = false;
 
-        int                    context_idx = 0;
-        uint32_t               size_mode   = size_mode_normal;
-        std::optional<pixel_t> outline_percentage_width;
-
-        pixel_t outline_width() const
-        {
-            return outline_percentage_width.value_or(width.value);
-        }
-
-        typed_pixel height_for_percentages(document_mode mode) const
-        {
-            if(height_indefinite)
-            {
-                return {0_px, cbc_value_type_auto};
-            }
-            return height.type == cbc_value_type_auto && mode == quirks_mode ? quirks_height : height;
-        }
+        int      context_idx = 0;
+        uint32_t size_mode   = size_mode_normal;
 
         containing_block_context new_width(pixel_t w, uint32_t _size_mode = size_mode_normal) const
         {
@@ -577,6 +420,7 @@ namespace litehtml
         element_float                float_side   = float_none;
         element_clear                clear_floats = clear_none;
         int                          context      = 0;
+        pixel_t                      min_width;
         std::shared_ptr<render_item> el;
     };
 
@@ -609,12 +453,11 @@ namespace litehtml
 
     enum select_result
     {
-        select_no_match               = 0x00,
-        select_match                  = 0x01,
-        select_match_pseudo_class     = 0x02,
-        select_match_with_before      = 0x10,
-        select_match_with_after       = 0x20,
-        select_match_with_placeholder = 0x40,
+        select_no_match           = 0x00,
+        select_match              = 0x01,
+        select_match_pseudo_class = 0x02,
+        select_match_with_before  = 0x10,
+        select_match_with_after   = 0x20,
     };
 
     template <class T> class def_value
@@ -781,11 +624,7 @@ namespace litehtml
                          // use a color lookup table, the value is zero.
         int monochrome;  // The number of bits per pixel in a monochrome frame buffer. If the device is not a monochrome
                          // device, the output device value will be 0.
-        pixel_t       resolution;  // The resolution of the output device (in DPI)
-        media_hover   hover;       // Whether the primary pointing device can hover.
-        media_hover   any_hover;   // Whether any pointing device can hover.
-        media_pointer pointer;     // Accuracy of the primary pointing device.
-        media_pointer any_pointer; // Accuracy of any pointing device.
+        pixel_t resolution; // The resolution of the output device (in DPI)
 
         media_features()
         {
@@ -798,10 +637,6 @@ namespace litehtml
             color_index   = 0;
             monochrome    = 0;
             resolution    = 0;
-            hover         = media_hover_none;
-            any_hover     = media_hover_none;
-            pointer       = media_pointer_none;
-            any_pointer   = media_pointer_none;
         }
     };
 

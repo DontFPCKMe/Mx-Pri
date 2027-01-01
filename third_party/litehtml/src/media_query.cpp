@@ -7,36 +7,17 @@
 
 namespace litehtml
 {
-    namespace
-    {
-        constexpr auto less_than_or_equal_to    = u'\u2A7D';
-        constexpr auto greater_than_or_equal_to = u'\u2A7E';
-        constexpr auto not_equal_to             = u'\u2260';
-
-        string_id pointer_keyword(media_pointer pointer)
-        {
-            switch(pointer)
-            {
-            case media_pointer_coarse:
-                return _coarse_;
-            case media_pointer_fine:
-                return _fine_;
-            default:
-                return _none_;
-            }
-        }
-    } // namespace
 
     bool eval_op(float x, short op, float value)
     {
         const float epsilon = 0.00001f;
         if(std::abs(x - value) < epsilon)
         {
-            if(is_one_of(op, '=', greater_than_or_equal_to, less_than_or_equal_to))
+            if(is_one_of(op, '=', u'⩾', u'⩽'))
             {
                 return true;
             }
-            if(op == not_equal_to)
+            if(op == u'≠')
             {
                 return false;
             }
@@ -46,15 +27,15 @@ namespace litehtml
         {
         case '<':
             return pixel_t(x) < pixel_t(value);
-        case less_than_or_equal_to:
+        case u'⩽':
             return pixel_t(x) <= pixel_t(value);
         case '>':
             return pixel_t(x) > pixel_t(value);
-        case greater_than_or_equal_to:
+        case u'⩾':
             return pixel_t(x) >= pixel_t(value);
         case '=':
             return pixel_t(x) == pixel_t(value);
-        case not_equal_to:
+        case u'≠':
             return pixel_t(x) != pixel_t(value);
         default:
             return false;
@@ -104,14 +85,6 @@ namespace litehtml
             return compare(feat.monochrome);
         case _resolution_:
             return compare(feat.resolution.value());
-        case _hover_:
-            return compare(feat.hover == media_hover_hover ? _hover_ : _none_);
-        case _any_hover_:
-            return compare(feat.any_hover == media_hover_hover ? _hover_ : _none_);
-        case _pointer_:
-            return compare(pointer_keyword(feat.pointer));
-        case _any_pointer_:
-            return compare(pointer_keyword(feat.any_pointer));
         default:
             assert(0); // must never happen, unknown media features are handled in parse_media_feature
             return false;
@@ -122,7 +95,7 @@ namespace litehtml
     {
         if(op == _not_)
         {
-            return !m_conditions[0].check(features);
+            return not m_conditions[0].check(features);
         }
 
         if(op == _and_)
@@ -208,7 +181,7 @@ namespace litehtml
 
         if(m_not)
         {
-            result = !result;
+            result = not result;
         }
 
         return result;
@@ -485,15 +458,15 @@ namespace litehtml
 
         // https://drafts.csswg.org/mediaqueries/#width
         // For continuous media, this is the width of the viewport.
-        {"width",               {_range_, _length_}                                },
-        {"height",              {_range_, _length_}                                },
+        {"width",               {_range_, _length_}                               },
+        {"height",              {_range_, _length_}                               },
 
         // https://drafts.csswg.org/mediaqueries/#aspect-ratio
         // width/height
-        {"aspect-ratio",        {_range_, _ratio_}                                 },
+        {"aspect-ratio",        {_range_, _ratio_}                                },
 
         // https://drafts.csswg.org/mediaqueries/#orientation
-        {"orientation",         {_discrete_, _keyword_, {_portrait_, _landscape_}} },
+        {"orientation",         {_discrete_, _keyword_, {_portrait_, _landscape_}}},
 
         ////////////////////////////////////////////////
         // 5. Display Quality Media Features
@@ -501,43 +474,31 @@ namespace litehtml
 
         // https://drafts.csswg.org/mediaqueries/#resolution
         // https://developer.mozilla.org/en-US/docs/Web/CSS/@media/resolution
-        {"resolution",          {_range_, _resolution_}                            },
+        {"resolution",          {_range_, _resolution_}                           },
 
         ////////////////////////////////////////////////
         // 6. Color Media Features
         ////////////////////////////////////////////////
 
         // https://drafts.csswg.org/mediaqueries/#color
-        {"color",               {_range_, _integer_}                               },
+        {"color",               {_range_, _integer_}                              },
 
         // https://drafts.csswg.org/mediaqueries/#color-index
-        {"color-index",         {_range_, _integer_}                               },
+        {"color-index",         {_range_, _integer_}                              },
 
         // https://drafts.csswg.org/mediaqueries/#monochrome
-        {"monochrome",          {_range_, _integer_}                               },
-
-        ////////////////////////////////////////////////
-        // 7. Interaction Media Features
-        ////////////////////////////////////////////////
-
-        // https://drafts.csswg.org/mediaqueries/#hover
-        {"hover",               {_discrete_, _keyword_, {_none_, _hover_}}         },
-        {"any-hover",           {_discrete_, _keyword_, {_none_, _hover_}}         },
-
-        // https://drafts.csswg.org/mediaqueries/#pointer
-        {"pointer",             {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
-        {"any-pointer",         {_discrete_, _keyword_, {_none_, _coarse_, _fine_}}},
+        {"monochrome",          {_range_, _integer_}                              },
 
         ////////////////////////////////////////////////
         // Deprecated Media Features
         ////////////////////////////////////////////////
 
         // https://drafts.csswg.org/mediaqueries/#device-width
-        {"device-width",        {_range_, _length_}                                },
-        {"device-height",       {_range_, _length_}                                },
+        {"device-width",        {_range_, _length_}                               },
+        {"device-height",       {_range_, _length_}                               },
 
         // https://drafts.csswg.org/mediaqueries/#device-aspect-ratio
-        {"device-aspect-ratio", {_range_, _ratio_}                                 },
+        {"device-aspect-ratio", {_range_, _ratio_}                                },
     };
 
     bool convert_units(const mf_info& mfi, css_token val[2], const std::shared_ptr<document>& doc)
@@ -555,23 +516,12 @@ namespace litehtml
                     return false;
                 }
                 css_length length;
-                if(val[0].type == CV_FUNCTION || !length.from_token(val[0], f_length))
-                {
-                    return false;
-                }
-                if(!doc || !doc->container())
+                if(!length.from_token(val[0], f_length))
                 {
                     return false;
                 }
                 font_metrics fm;
                 fm.x_height = fm.font_size = doc->container()->get_default_font_size();
-                if(length.units() == css_units_rem)
-                {
-                    // Relative units in media queries use their initial values. The root element's
-                    // computed font-size is not available while a stylesheet is being parsed, so
-                    // doc->cvt_units() would resolve rem against 0.
-                    length.set_value(length.val() * fm.font_size.value(), css_units_px);
-                }
                 doc->cvt_units(length, fm, 0_px);
                 val[0].n.number = length.val();
                 return true;
@@ -658,7 +608,7 @@ namespace litehtml
                 return false;
             }
             value = mf_info.value_type == _keyword_ ? static_cast<float>(_none_) : 0;
-            op    = not_equal_to;
+            op    = u'≠';
             return true;
         }
         if(syntax == _plain_) // ({min-,max-,}name: value)
@@ -676,7 +626,7 @@ namespace litehtml
                     return false;
                 }
                 value = val[0].n.number;
-                op    = name.substr(0, 4) == "min-" ? greater_than_or_equal_to : less_than_or_equal_to;
+                op    = name.substr(0, 4) == "min-" ? u'⩾' : u'⩽';
                 name  = real_name;
                 return true;
             }
@@ -795,13 +745,13 @@ namespace litehtml
         {
             return '<';
         }
-        if(op == less_than_or_equal_to)
+        if(op == u'⩽')
         {
-            return greater_than_or_equal_to;
+            return u'⩾';
         }
-        if(op == greater_than_or_equal_to)
+        if(op == u'⩾')
         {
-            return less_than_or_equal_to;
+            return u'⩽';
         }
         return op;
     }
@@ -850,7 +800,7 @@ namespace litehtml
 
             if(tok1.ch == '=')
             {
-                index += 2, _op = lg == '<' ? less_than_or_equal_to : greater_than_or_equal_to;
+                index += 2, _op = lg == '<' ? u'⩽' : u'⩾';
             } else
             {
                 index++, _op = lg;

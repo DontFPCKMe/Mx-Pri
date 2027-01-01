@@ -1,7 +1,6 @@
 #include "windows_container.h"
 #define _USE_MATH_DEFINES
 #include <math.h>
-#include <cmath>
 #include "cairo_font.h"
 #include <strsafe.h>
 
@@ -24,13 +23,9 @@ windows_container::~windows_container(void)
     cairo_destroy(m_temp_cr);
 }
 
-litehtml::uint_ptr windows_container::create_font(const litehtml::font_description& exact_descr,
+litehtml::uint_ptr windows_container::create_font(const litehtml::font_description& descr,
                                                   const litehtml::document* doc, litehtml::font_metrics* fm)
 {
-    // This container renders whole-pixel font sizes.
-    litehtml::font_description descr = exact_descr;
-    descr.size                       = std::round(descr.size.value());
-
     std::wstring fnt_name = L"sans-serif";
 
     litehtml::string_vector fonts;
@@ -101,20 +96,21 @@ litehtml::pixel_t windows_container::text_width(const char* text, litehtml::uint
     return (litehtml::pixel_t) ret;
 }
 
-void windows_container::draw_text(litehtml::uint_ptr hdc, const char* text, const litehtml::draw_text_opt& opt)
+void windows_container::draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont,
+                                  litehtml::web_color color, const litehtml::position& pos)
 {
-    if(opt.font)
+    if(hFont)
     {
-        cairo_font* fnt = (cairo_font*) opt.font;
+        cairo_font* fnt = (cairo_font*) hFont;
         cairo_t*    cr  = (cairo_t*) hdc;
         cairo_save(cr);
 
-        apply_clip(cr, opt.clip);
+        apply_clip(cr);
 
-        int x = opt.pos.left();
-        int y = opt.pos.bottom() - fnt->metrics().descent;
+        int x = pos.left();
+        int y = pos.bottom() - fnt->metrics().descent;
 
-        set_color(cr, opt.color);
+        set_color(cr, color);
         fnt->show_text(cr, x, y, text);
 
         cairo_restore(cr);
@@ -174,17 +170,9 @@ std::string windows_container::resolve_color(const std::string& color) const
     return std::move(std::string());
 }
 
-litehtml::uint_ptr windows_container::load_image(const std::string& src, const std::string& baseurl,
-                                                 bool redraw_on_ready)
+cairo_surface_t* windows_container::get_image(const std::string& url)
 {
-    std::string url;
-    make_url(src.c_str(), baseurl.c_str(), url);
-    return m_images.reserve(url, redraw_on_ready).image_id;
-}
-
-cairo_surface_t* windows_container::get_image(litehtml::uint_ptr image_id)
-{
-    return m_images.get_image(image_id);
+    return nullptr;
 }
 
 double windows_container::get_screen_dpi() const

@@ -30,9 +30,7 @@
 #ifndef LITEHTML_URL_H
 #define LITEHTML_URL_H
 
-#include <optional>
 #include <string>
-#include <string_view>
 
 // https://datatracker.ietf.org/doc/html/rfc3986
 
@@ -136,11 +134,6 @@ namespace litehtml
 
     url resolve(const url& base, const url& reference);
 
-    // Applies the WHATWG URL parser's input cleanup; returns the normalized URL only for data: URLs.
-    std::optional<std::string> data_url(const std::string& src);
-
-    // Decodes the payload of a normalized data: URL following the WHATWG Data URL processor.
-    std::optional<std::string> data_url_bytes(std::string_view url);
 } // namespace litehtml
 
 #endif // LITEHTML_URL_H
