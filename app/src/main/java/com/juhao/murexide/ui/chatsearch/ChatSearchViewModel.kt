@@ -24,7 +24,7 @@ import kotlin.coroutines.coroutineContext
 enum class SearchCategoryFilter(val label: String) {
     ALL("全部"),
     TEXT("文本"),
-    CODE("代码"),
+    FILE("文件"),
     MEDIA("媒体")
 }
 
@@ -55,7 +55,7 @@ data class ChatSearchUiState(
     val timePreset: SearchTimePreset = SearchTimePreset.ANY,
     val customStartMillis: Long? = null,
     val customEndMillis: Long? = null,
-    val selectedSender: SearchSenderOption? = null,
+    val selectedSenders: List<SearchSenderOption> = emptyList(),
     val availableSenders: List<SearchSenderOption> = emptyList(),
     val isLoadingSenders: Boolean = false,
     val results: List<MessageItem> = emptyList(),
@@ -67,7 +67,7 @@ data class ChatSearchUiState(
         get() = keyword.isNotBlank() ||
             category != SearchCategoryFilter.ALL ||
             timePreset != SearchTimePreset.ANY ||
-            selectedSender != null
+            selectedSenders.isNotEmpty()
 }
 
 internal object ChatSearchMatcher {
@@ -108,19 +108,20 @@ internal object ChatSearchMatcher {
         return extractPrimaryImageUrl(message) != null
     }
 
+    fun isFileMessage(message: MessageItem): Boolean {
+        if (message.isRecalled) return false
+        return message.contentType == MessageItem.CONTENT_TYPE_FILE ||
+            !message.fileUrl.isNullOrBlank() ||
+            !message.fileName.isNullOrBlank()
+    }
+
     fun isCodeMessage(message: MessageItem): Boolean {
         if (message.isRecalled) return false
+        if (isFileMessage(message)) return false
         if (message.contentType == MessageItem.CONTENT_TYPE_A2UI ||
             message.contentType == MessageItem.CONTENT_TYPE_HTML
         ) {
             return message.content.isNotBlank()
-        }
-        if (message.contentType == MessageItem.CONTENT_TYPE_FILE) {
-            val ext = message.fileName
-                ?.substringAfterLast('.', "")
-                ?.lowercase(Locale.ROOT)
-                .orEmpty()
-            if (ext in codeExtensions) return true
         }
         val text = message.content
         if (text.isBlank()) return false
@@ -131,10 +132,7 @@ internal object ChatSearchMatcher {
     }
 
     fun extractCodePreview(message: MessageItem): Pair<String, String>? {
-        if (message.contentType == MessageItem.CONTENT_TYPE_FILE && !message.fileName.isNullOrBlank()) {
-            val ext = message.fileName.substringAfterLast('.', "").uppercase(Locale.ROOT)
-            return (ext.ifBlank { "CODE" }) to message.fileName
-        }
+        if (isFileMessage(message)) return null
         if (message.contentType == MessageItem.CONTENT_TYPE_A2UI) {
             return "A2UI" to message.content.trim()
         }
@@ -172,7 +170,7 @@ internal object ChatSearchMatcher {
     fun matchesCategory(message: MessageItem, category: SearchCategoryFilter): Boolean = when (category) {
         SearchCategoryFilter.ALL -> !message.isRecalled && message.contentType != MessageItem.CONTENT_TYPE_TIP
         SearchCategoryFilter.TEXT -> isTextMessage(message)
-        SearchCategoryFilter.CODE -> isCodeMessage(message)
+        SearchCategoryFilter.FILE -> isFileMessage(message)
         SearchCategoryFilter.MEDIA -> isMediaMessage(message)
     }
 
@@ -392,8 +390,23 @@ class ChatSearchViewModel(
         triggerSearch(debounceMs = 0L, resetServerCursor = false)
     }
 
-    fun setSelectedSender(sender: SearchSenderOption?) {
-        _uiState.update { it.copy(selectedSender = sender, error = null) }
+    fun toggleSelectedSender(sender: SearchSenderOption) {
+        if (sender.userId.isBlank()) return
+        _uiState.update { current ->
+            val exists = current.selectedSenders.any { it.userId == sender.userId }
+            val updated = if (exists) {
+                current.selectedSenders.filterNot { it.userId == sender.userId }
+            } else {
+                current.selectedSenders + sender
+            }
+            current.copy(selectedSenders = updated, error = null)
+        }
+        triggerSearch(debounceMs = 0L, resetServerCursor = false)
+    }
+
+    fun clearSelectedSenders() {
+        if (_uiState.value.selectedSenders.isEmpty()) return
+        _uiState.update { it.copy(selectedSenders = emptyList(), error = null) }
         triggerSearch(debounceMs = 0L, resetServerCursor = false)
     }
 
@@ -404,7 +417,7 @@ class ChatSearchViewModel(
                 timePreset = SearchTimePreset.ANY,
                 customStartMillis = null,
                 customEndMillis = null,
-                selectedSender = null,
+                selectedSenders = emptyList(),
                 error = null
             )
         }
@@ -664,6 +677,7 @@ class ChatSearchViewModel(
             videoUrl = base.videoUrl ?: other.videoUrl,
             fileUrl = base.fileUrl ?: other.fileUrl,
             fileName = base.fileName ?: other.fileName,
+            fileSize = base.fileSize ?: other.fileSize,
             postTitle = base.postTitle ?: other.postTitle,
             postContent = base.postContent ?: other.postContent
         )
@@ -707,7 +721,9 @@ class ChatSearchViewModel(
 
     private fun filterAndSortPool(state: ChatSearchUiState): List<MessageItem> {
         val (startMs, endMs) = resolveTimeBounds(state)
-        val senderId = state.selectedSender?.userId?.takeIf { it.isNotBlank() }
+        val selectedSenderIds = state.selectedSenders
+            .mapNotNull { it.userId.takeIf(String::isNotBlank) }
+            .toHashSet()
         val keyword = state.keyword.trim()
 
         return messagePool.values
@@ -716,7 +732,7 @@ class ChatSearchViewModel(
                 !msg.isRecalled && msg.contentType != MessageItem.CONTENT_TYPE_TIP
             }
             .filter { msg ->
-                senderId == null || msg.senderId == senderId
+                selectedSenderIds.isEmpty() || msg.senderId in selectedSenderIds
             }
             .filter { msg ->
                 if (startMs == null && endMs == null) {

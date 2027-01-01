@@ -60,6 +60,7 @@ fun StickerStoreBottomSheet(
     token: String,
     currentUserId: String = "",
     collectedPackIds: Set<Long>,
+    initialMyCreatedOnly: Boolean = false,
     onDismiss: () -> Unit,
     onPackAdded: (StickerPack) -> Unit = {}
 ) {
@@ -73,6 +74,9 @@ fun StickerStoreBottomSheet(
 
     var searchQuery by remember { mutableStateOf("") }
     var searchMode by remember { mutableStateOf(StickerSearchMode.NAME) }
+    var myCreatedOnly by remember(initialMyCreatedOnly, currentUserId) {
+        mutableStateOf(initialMyCreatedOnly && currentUserId.isNotBlank())
+    }
     var sortOption by remember { mutableStateOf(StickerDirectorySort.CREATED_DESC) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -89,7 +93,7 @@ fun StickerStoreBottomSheet(
     var localAddedIds by remember(collectedPackIds) { mutableStateOf(collectedPackIds) }
     var addingPackIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    val hasActiveFilter = searchQuery.isNotBlank()
+    val hasActiveFilter = searchQuery.isNotBlank() || myCreatedOnly
     val hasMore = packs.size < totalCount && nextOffset < totalCount
 
     suspend fun performFetch(reset: Boolean) {
@@ -130,15 +134,30 @@ fun StickerStoreBottomSheet(
             loadMoreError = null
         }
 
-        val result = directoryRepository.searchPacks(
-            name = if (searchMode == StickerSearchMode.NAME) trimmed.takeIf { it.isNotEmpty() } else null,
-            authorName = if (searchMode == StickerSearchMode.AUTHOR_NAME) trimmed.takeIf { it.isNotEmpty() } else null,
-            authorId = if (searchMode == StickerSearchMode.AUTHOR_ID) trimmed.takeIf { it.isNotEmpty() } else null,
-            packId = parsedPackId,
-            sort = sortOption,
-            limit = STORE_PAGE_SIZE,
-            offset = offset
-        )
+        val result = if (myCreatedOnly && currentUserId.isNotBlank() && trimmed.isEmpty()) {
+            directoryRepository.getUserPacks(
+                userId = currentUserId,
+                sort = sortOption,
+                limit = STORE_PAGE_SIZE,
+                offset = offset
+            )
+        } else {
+            directoryRepository.searchPacks(
+                name = if (searchMode == StickerSearchMode.NAME) trimmed.takeIf { it.isNotEmpty() } else null,
+                authorName = if (searchMode == StickerSearchMode.AUTHOR_NAME) trimmed.takeIf { it.isNotEmpty() } else null,
+                authorId = if (myCreatedOnly && currentUserId.isNotBlank()) {
+                    currentUserId
+                } else if (searchMode == StickerSearchMode.AUTHOR_ID) {
+                    trimmed.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                },
+                packId = parsedPackId,
+                sort = sortOption,
+                limit = STORE_PAGE_SIZE,
+                offset = offset
+            )
+        }
 
         if (currentReq != requestToken) return
 
@@ -171,7 +190,7 @@ fun StickerStoreBottomSheet(
     }
 
     // Debounced auto-search when query, search mode, sort, or manual refresh changes
-    LaunchedEffect(searchQuery, searchMode, sortOption, refreshNonce) {
+    LaunchedEffect(searchQuery, searchMode, myCreatedOnly, sortOption, refreshNonce) {
         if (searchQuery.isNotBlank()) {
             delay(320L)
         }
@@ -331,11 +350,33 @@ fun StickerStoreBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (currentUserId.isNotBlank()) {
+                    FilterChip(
+                        selected = myCreatedOnly,
+                        onClick = {
+                            myCreatedOnly = !myCreatedOnly
+                            if (myCreatedOnly) {
+                                searchMode = StickerSearchMode.NAME
+                            }
+                        },
+                        label = { Text("我创建的") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (myCreatedOnly) AppIcons.Check else AppIcons.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("sticker_search_mode_my_created")
+                    )
+                }
+
                 StickerSearchMode.entries.forEach { mode ->
-                    val selected = searchMode == mode
+                    val selected = !myCreatedOnly && searchMode == mode
                     FilterChip(
                         selected = selected,
                         onClick = {
+                            myCreatedOnly = false
                             if (searchMode != mode) {
                                 searchMode = mode
                             }
@@ -421,6 +462,7 @@ fun StickerStoreBottomSheet(
                                     FilledTonalButton(
                                         onClick = {
                                             searchQuery = ""
+                                            myCreatedOnly = false
                                             searchMode = StickerSearchMode.NAME
                                         },
                                         modifier = Modifier.testTag("sticker_store_reset_filter_btn")

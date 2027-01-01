@@ -747,6 +747,7 @@ private fun CodeBlockComponent(
     var copied by remember(code) { mutableStateOf(false) }
     var downloaded by remember(code) { mutableStateOf(false) }
     var savingDownload by remember(code) { mutableStateOf(false) }
+    var showFullScreenPreview by remember(code, language) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -762,7 +763,7 @@ private fun CodeBlockComponent(
     }
 
     val codeOptions = remember(language) { parseMarkdownCodeOptions(language) }
-    val codeLines = remember(code) { markdownCodeLines(code) }
+    val codeLines = remember(code) { CodeBlockRenderCache.getOrParseLines(code) }
     val hasHorizontalOverflow by remember(scrollState) {
         derivedStateOf { scrollState.maxValue > 0 }
     }
@@ -788,10 +789,12 @@ private fun CodeBlockComponent(
     val isPartiallyCollapsed = !manuallyCollapsed && !expandedFromLimit &&
         effectiveCollapsedLimit != null && codeLines.size > effectiveCollapsedLimit
 
-    val visibleLines = when {
-        manuallyCollapsed -> emptyList()
-        isPartiallyCollapsed && effectiveCollapsedLimit != null -> codeLines.take(effectiveCollapsedLimit)
-        else -> codeLines
+    val visibleLines = remember(manuallyCollapsed, isPartiallyCollapsed, effectiveCollapsedLimit, codeLines) {
+        when {
+            manuallyCollapsed -> emptyList()
+            isPartiallyCollapsed && effectiveCollapsedLimit != null -> codeLines.take(effectiveCollapsedLimit)
+            else -> codeLines
+        }
     }
 
     val detectedLang = remember(codeOptions.language, code) {
@@ -807,20 +810,23 @@ private fun CodeBlockComponent(
     val shape = RoundedCornerShape(16.dp)
     val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
-            .animateContentSize()
-    ) {
+    val containerModifier = Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
+        .let { base ->
+            // Skip animateContentSize on huge blocks to eliminate layout thrashing
+            if (lineCount <= 80) base.animateContentSize() else base
+        }
+
+    Column(modifier = containerModifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .padding(start = 14.dp, end = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -837,8 +843,21 @@ private fun CodeBlockComponent(
                 text = if (manuallyCollapsed) "已折叠 ($lineCount 行)" else "$lineCount 行",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier.padding(end = 2.dp)
             )
+
+            if (code.isNotEmpty()) {
+                IconButton(
+                    onClick = { showFullScreenPreview = true }
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Fullscreen,
+                        contentDescription = "全屏预览代码",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
 
             if (collapsibleEnabled && lineCount > 1) {
                 IconButton(
@@ -945,62 +964,24 @@ private fun CodeBlockComponent(
                     }
                 }
             }
-
-            val annotatedCode = remember(
-                plainVisibleCode,
-                visibleLines,
-                codeLines,
-                codeOptions,
-                highlightEnabled,
-                isDarkTheme,
-                detectedLang,
-                lineHighlightColor,
-                errorColor,
-                warningBgColor,
-                addedBgColor,
-                textColor
-            ) {
-                buildAnnotatedString {
-                    append(plainVisibleCode)
-                    if (highlightEnabled && plainVisibleCode.isNotEmpty()) {
-                        val palette = SyntaxPalette.forTheme(isDarkTheme)
-                        val syntaxSpans = CodeSyntaxHighlighter.getSpans(plainVisibleCode, detectedLang)
-                        for (span in syntaxSpans) {
-                            val s = span.start.coerceIn(0, plainVisibleCode.length)
-                            val e = span.end.coerceIn(s, plainVisibleCode.length)
-                            if (e > s) {
-                                addStyle(palette.styleFor(span.kind), s, e)
-                            }
-                        }
-                    }
-
-                    val focus = codeLines.any { "focus" in it.notation }
-                    var cursor = 0
-                    visibleLines.forEachIndexed { index, line ->
-                        val start = cursor
-                        val end = start + line.text.length
-                        cursor = end + 1
-                        val background = when {
-                            "error" in line.notation || "--" in line.notation -> errorColor
-                            "warning" in line.notation -> warningBgColor
-                            "++" in line.notation -> addedBgColor
-                            "highlight" in line.notation || codeOptions.highlights(index + 1) -> lineHighlightColor
-                            else -> Color.Unspecified
-                        }
-                        val dimmed = focus && "focus" !in line.notation
-                        if (end > start && (background != Color.Unspecified || dimmed)) {
-                            addStyle(
-                                SpanStyle(
-                                    background = background,
-                                    color = if (dimmed) textColor.copy(alpha = 0.4f) else Color.Unspecified
-                                ),
-                                start,
-                                end
-                            )
-                        }
-                    }
-                }
+            val allLinesHasFocus = remember(codeLines) {
+                codeLines.any { "focus" in it.notation }
             }
+
+            val annotatedChunks by rememberAsyncHighlightedCodeChunks(
+                plainVisibleCode = plainVisibleCode,
+                visibleLines = visibleLines,
+                allLinesHasFocus = allLinesHasFocus,
+                codeOptions = codeOptions,
+                highlightEnabled = highlightEnabled,
+                isDarkTheme = isDarkTheme,
+                detectedLang = detectedLang,
+                lineHighlightColor = lineHighlightColor,
+                errorColor = errorColor,
+                warningBgColor = warningBgColor,
+                addedBgColor = addedBgColor,
+                textColor = textColor
+            )
 
             val codeTextStyle = MaterialTheme.typography.bodyMedium.copy(
                 fontFamily = FontFamily.Monospace,
@@ -1012,15 +993,12 @@ private fun CodeBlockComponent(
             Row(modifier = Modifier.fillMaxWidth()) {
                 if (showLineNumbers && visibleLines.isNotEmpty()) {
                     val gutterDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    val lineNumbersText = remember(visibleLines.size) {
-                        (1..visibleLines.size).joinToString("\n")
+                    val lineNumberChunks = remember(visibleLines.size) {
+                        (1..visibleLines.size).chunked(CODE_INLINE_CHUNK_LINES).map { nums ->
+                            nums.joinToString("\n")
+                        }
                     }
-                    Text(
-                        text = lineNumbersText,
-                        style = codeTextStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f),
-                        textAlign = TextAlign.End,
-                        softWrap = false,
+                    Column(
                         modifier = Modifier
                             .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f))
                             .drawBehind {
@@ -1033,16 +1011,23 @@ private fun CodeBlockComponent(
                                 )
                             }
                             .padding(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 14.dp)
-                    )
+                    ) {
+                        lineNumberChunks.forEach { numsText ->
+                            Text(
+                                text = numsText,
+                                style = codeTextStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f),
+                                textAlign = TextAlign.End,
+                                softWrap = false,
+                                modifier = Modifier.align(Alignment.End)
+                            )
+                        }
+                    }
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
-                    val codeText: @Composable () -> Unit = {
-                        Text(
-                            text = annotatedCode,
-                            style = codeTextStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = false,
+                    val codeBody: @Composable () -> Unit = {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(scrollState)
@@ -1052,9 +1037,18 @@ private fun CodeBlockComponent(
                                     top = 14.dp,
                                     bottom = 14.dp
                                 )
-                        )
+                        ) {
+                            annotatedChunks.forEach { chunk ->
+                                Text(
+                                    text = chunk,
+                                    style = codeTextStyle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
-                    if (enableTextSelection) SelectionContainer { codeText() } else codeText()
+                    if (enableTextSelection) SelectionContainer { codeBody() } else codeBody()
                 }
             }
 
@@ -1063,7 +1057,8 @@ private fun CodeBlockComponent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = { expandedFromLimit = !expandedFromLimit }) {
                         Icon(
@@ -1076,6 +1071,17 @@ private fun CodeBlockComponent(
                             if (expandedFromLimit) "收起至 $effectiveCollapsedLimit 行"
                             else "展开全部 ${codeLines.size} 行"
                         )
+                    }
+                    if (!expandedFromLimit && codeLines.size > 120) {
+                        TextButton(onClick = { showFullScreenPreview = true }) {
+                            Icon(
+                                imageVector = AppIcons.Fullscreen,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("全屏浏览")
+                        }
                     }
                 }
             }
@@ -1104,6 +1110,21 @@ private fun CodeBlockComponent(
                 Spacer(Modifier.height(8.dp))
             }
         }
+    }
+
+    if (showFullScreenPreview) {
+        CodeBlockFullScreenDialog(
+            code = code,
+            codeLines = codeLines,
+            codeOptions = codeOptions,
+            languageLabel = languageLabel,
+            detectedLang = detectedLang,
+            highlightEnabled = highlightEnabled,
+            showLineNumbersInitial = showLineNumbers,
+            showDownloadButton = showDownloadButton,
+            isDarkTheme = isDarkTheme,
+            onDismiss = { showFullScreenPreview = false }
+        )
     }
 }
 

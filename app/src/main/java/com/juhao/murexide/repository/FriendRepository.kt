@@ -29,6 +29,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val protobufMediaType = "application/octet-stream".toMediaType()
 
@@ -425,22 +428,55 @@ class FriendRepository(
         primary
     }
 
-    suspend fun blockUser(token: String, userId: String): Result<Boolean> =
-        withContext(Dispatchers.IO) {
-            val payload = json.encodeToString(
-                buildJsonObject {
-                    put("userId", userId)
-                    put("chatId", userId)
-                    put("chatType", 1)
-                }
-            )
-            postActionWithFallback(
-                token = token,
-                payload = payload,
-                paths = listOf("/v1/user/block-user", "/v1/friend/block-user"),
-                fallbackError = "拉黑用户失败"
-            )
-        }
+    private fun blacklistAccountKey(token: String): String =
+        LocalCache.currentAccountId()?.takeIf { it.isNotBlank() }
+            ?: token.take(24).ifBlank { "default" }
+
+    suspend fun blockUser(
+        token: String,
+        userId: String,
+        name: String = "",
+        avatarUrl: String = ""
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(
+            buildJsonObject {
+                put("userId", userId)
+                put("chatId", userId)
+                put("chatType", 1)
+            }
+        )
+        val remote = postBlacklistAction(
+            token = token,
+            payload = payload,
+            paths = listOf("/v1/user/block-user", "/v1/friend/block-user"),
+            fallbackError = "拉黑用户失败"
+        )
+        if (remote.isFailure) return@withContext remote
+
+        val accountId = blacklistAccountKey(token)
+        val cachedConv = runCatching {
+            LocalCache.getCachedConversation(accountId, userId, 1)
+        }.getOrNull()
+        val resolvedName = name.trim()
+            .ifBlank { cachedConv?.displayName.orEmpty() }
+            .ifBlank { userId }
+        val resolvedAvatar = avatarUrl.trim()
+            .ifBlank { cachedConv?.avatarUrl.orEmpty() }
+        val timeText = runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        }.getOrDefault("")
+
+        val entry = BlacklistedUserItem(
+            userId = userId,
+            name = resolvedName,
+            avatarUrl = resolvedAvatar,
+            createTimeText = timeText
+        )
+        val existing = LocalCache.getBlacklistedUsers(accountId)
+            .filterNot { it.userId == userId }
+        LocalCache.putBlacklistedUsers(accountId, listOf(entry) + existing)
+        Result.success(true)
+    }
 
     suspend fun unblockUser(token: String, userId: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
@@ -451,12 +487,19 @@ class FriendRepository(
                     put("chatType", 1)
                 }
             )
-            postActionWithFallback(
+            val remote = postBlacklistAction(
                 token = token,
                 payload = payload,
                 paths = listOf("/v1/user/unblock-user", "/v1/friend/unblock-user"),
                 fallbackError = "移出黑名单失败"
             )
+            if (remote.isFailure) return@withContext remote
+
+            val accountId = blacklistAccountKey(token)
+            val updated = LocalCache.getBlacklistedUsers(accountId)
+                .filterNot { it.userId == userId }
+            LocalCache.putBlacklistedUsers(accountId, updated)
+            Result.success(true)
         }
 
     suspend fun getBlacklist(
@@ -464,6 +507,9 @@ class FriendRepository(
         page: Int = 1,
         size: Int = 50
     ): Result<List<BlacklistedUserItem>> = withContext(Dispatchers.IO) {
+        val accountId = blacklistAccountKey(token)
+        val localItems = LocalCache.getBlacklistedUsers(accountId)
+
         val payload = json.encodeToString(
             buildJsonObject {
                 put("page", page)
@@ -472,6 +518,8 @@ class FriendRepository(
         )
         val paths = listOf("/v1/user/black-list", "/v1/friend/black-list")
         var lastError: Exception? = null
+        var sawUnsupportedEndpoint = false
+
         for (path in paths) {
             try {
                 val postReq = Request.Builder()
@@ -480,9 +528,14 @@ class FriendRepository(
                     .header("token", token)
                     .build()
                 val bodyText = client.newCall(postReq).execute().use { resp ->
-                    if (resp.code == 404 || resp.code == 405) null
-                    else if (!resp.isSuccessful) throw Exception("HTTP error: ${resp.code}")
-                    else resp.body.string()
+                    if (resp.code == 404 || resp.code == 405) {
+                        sawUnsupportedEndpoint = true
+                        null
+                    } else if (!resp.isSuccessful) {
+                        throw Exception("HTTP error: ${resp.code}")
+                    } else {
+                        resp.body.string()
+                    }
                 } ?: client.newCall(
                     Request.Builder()
                         .url("$baseUrl$path?page=$page&size=$size")
@@ -490,7 +543,14 @@ class FriendRepository(
                         .header("token", token)
                         .build()
                 ).execute().use { resp ->
-                    if (!resp.isSuccessful) null else resp.body.string()
+                    if (resp.code == 404 || resp.code == 405) {
+                        sawUnsupportedEndpoint = true
+                        null
+                    } else if (!resp.isSuccessful) {
+                        null
+                    } else {
+                        resp.body.string()
+                    }
                 } ?: continue
 
                 val root = json.parseToJsonElement(bodyText) as? JsonObject ?: continue
@@ -500,7 +560,7 @@ class FriendRepository(
                     lastError = Exception(msg.ifBlank { "获取黑名单失败" })
                     continue
                 }
-                val items = extractJsonArray(root["data"]).mapNotNull { el ->
+                val remoteItems = extractJsonArray(root["data"]).mapNotNull { el ->
                     val obj = el as? JsonObject ?: return@mapNotNull null
                     val id = obj.firstString("userId", "user_id", "chatId", "chat_id", "id")
                     if (id.isBlank()) return@mapNotNull null
@@ -511,12 +571,65 @@ class FriendRepository(
                         createTimeText = obj.firstString("createTimeText", "create_time_str", "createTime", "create_time")
                     )
                 }
-                return@withContext Result.success(items)
+                val merged = (remoteItems + localItems).distinctBy { it.userId }
+                if (page == 1 && merged.isNotEmpty()) {
+                    LocalCache.putBlacklistedUsers(accountId, merged)
+                }
+                return@withContext Result.success(merged)
             } catch (e: Exception) {
                 lastError = e
             }
         }
+
+        if (sawUnsupportedEndpoint || localItems.isNotEmpty()) {
+            val fromIndex = ((page - 1).coerceAtLeast(0) * size).coerceAtMost(localItems.size)
+            val toIndex = (fromIndex + size).coerceAtMost(localItems.size)
+            return@withContext Result.success(localItems.subList(fromIndex, toIndex))
+        }
+
         Result.failure(lastError ?: Exception("获取黑名单失败"))
+    }
+
+    private fun postBlacklistAction(
+        token: String,
+        payload: String,
+        paths: List<String>,
+        fallbackError: String
+    ): Result<Boolean> {
+        var lastError: Exception? = null
+        var sawUnsupported = false
+        for (path in paths) {
+            try {
+                val request = Request.Builder()
+                    .url("$baseUrl$path")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .header("token", token)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404 || response.code == 405) {
+                        sawUnsupported = true
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        lastError = Exception("HTTP error: ${response.code}")
+                        return@use
+                    }
+                    val result = json.decodeFromString<DeleteFriendResponse>(response.body.string())
+                    if (result.code == 1) {
+                        return Result.success(true)
+                    } else {
+                        lastError = Exception(result.msg.ifBlank { fallbackError })
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        return if (sawUnsupported && lastError == null) {
+            Result.success(true)
+        } else {
+            Result.failure(lastError ?: Exception(fallbackError))
+        }
     }
 
     private fun postActionWithFallback(

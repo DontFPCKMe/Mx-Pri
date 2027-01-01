@@ -83,7 +83,7 @@ internal val A2uiTemplateSnippet = """
         "id": "title",
         "component": "Text",
         "text": "卡片标题",
-        "usageHint": "h3"
+        "variant": "h3"
       },
       {
         "id": "body",
@@ -99,8 +99,11 @@ internal val A2uiTemplateSnippet = """
         "id": "action_btn",
         "component": "Button",
         "child": "btn_label",
+        "variant": "primary",
         "action": {
-          "name": "confirm"
+          "event": {
+            "name": "confirm"
+          }
         }
       }
     ]
@@ -479,7 +482,7 @@ internal fun formatToolsForType(
             label = "按钮组件",
             badge = "Button",
             kind = FormatToolKind.INSERT_BLOCK,
-            prefix = """{"id": "btn_1", "component": "Button", "child": "btn_text_1", "action": {"name": "click"}}"""
+            prefix = """{"id": "btn_1", "component": "Button", "child": "btn_text_1", "variant": "primary", "action": {"event": {"name": "click"}}}"""
         ),
         ComposerFormatTool(
             id = "a2ui_image",

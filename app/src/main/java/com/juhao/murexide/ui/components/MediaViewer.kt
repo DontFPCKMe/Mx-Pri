@@ -31,6 +31,10 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,6 +49,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
@@ -75,6 +82,9 @@ import com.juhao.murexide.ui.chat.ChatMediaKind
 import com.juhao.murexide.ui.chat.buildEarlierChatMediaPage
 import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.ui.theme.MurexideTheme
+import com.juhao.murexide.utils.BrowserLauncher
+import com.juhao.murexide.utils.QrCodeDecoder
+import com.juhao.murexide.utils.QrScanResult
 import com.juhao.murexide.utils.downloadedMediaFileName
 import com.juhao.murexide.utils.requestLegacyStoragePermission
 import com.juhao.murexide.utils.requiresLegacyWritePermission
@@ -200,6 +210,42 @@ private fun MediaViewerScreen(
     var hasEarlier by remember { mutableStateOf(true) }
     var loadingLater by remember { mutableStateOf(false) }
     var hasLater by remember { mutableStateOf(true) }
+
+    val qrCache = remember { mutableStateMapOf<String, List<QrScanResult>>() }
+    val qrScanningUrls = remember { mutableStateMapOf<String, Boolean>() }
+    var manualScanning by remember { mutableStateOf(false) }
+    var activeQrResults by remember { mutableStateOf<List<QrScanResult>?>(null) }
+    var longPressItem by remember { mutableStateOf<MediaViewerItem?>(null) }
+
+    val currentQrResults = currentItem?.takeIf { it.kind == MediaViewerKind.IMAGE }?.let { qrCache[it.url] }.orEmpty()
+
+    val triggerQrScan: (MediaViewerItem, Boolean) -> Unit = { target, openSheetWhenFound ->
+        if (target.kind == MediaViewerKind.IMAGE) {
+            val cached = qrCache[target.url]
+            if (cached != null && cached.isNotEmpty()) {
+                if (openSheetWhenFound) {
+                    activeQrResults = cached
+                }
+            } else if (!manualScanning) {
+                manualScanning = true
+                scope.launch {
+                    try {
+                        val decoded = QrCodeDecoder.decodeFromUrl(context, target.url)
+                        qrCache[target.url] = decoded
+                        if (decoded.isNotEmpty()) {
+                            if (openSheetWhenFound) {
+                                activeQrResults = decoded
+                            }
+                        } else {
+                            Toast.makeText(context, "未识别到二维码", Toast.LENGTH_SHORT).show()
+                        }
+                    } finally {
+                        manualScanning = false
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage, pagination, hasEarlier) {
         if (pagination == null || items.isEmpty() || loadingEarlier || !hasEarlier) return@LaunchedEffect
@@ -380,10 +426,18 @@ private fun MediaViewerScreen(
                     item = item,
                     onZoomChange = { zoomStates[page] = it },
                     onTap = { controlsVisible = !controlsVisible },
-                    onLongPress = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Media URL", item.url))
-                        Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
+                    onLongPress = { longPressItem = item },
+                    onBitmapDecoded = { bitmap ->
+                        if (item.url !in qrCache && qrScanningUrls[item.url] != true) {
+                            qrScanningUrls[item.url] = true
+                            scope.launch {
+                                try {
+                                    qrCache[item.url] = QrCodeDecoder.decodeFromBitmap(bitmap)
+                                } finally {
+                                    qrScanningUrls.remove(item.url)
+                                }
+                            }
+                        }
                     }
                 )
                 MediaViewerKind.VIDEO -> VideoPage(
@@ -416,7 +470,34 @@ private fun MediaViewerScreen(
                     color = Color.White,
                     style = MaterialTheme.typography.labelLarge
                 )
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (currentItem?.kind == MediaViewerKind.IMAGE) {
+                        IconButton(
+                            onClick = {
+                                triggerQrScan(currentItem, true)
+                            },
+                            enabled = !manualScanning,
+                            modifier = Modifier.testTag("media_viewer_qr_scan_button")
+                        ) {
+                            if (manualScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    AppIcons.QrCodeScanner,
+                                    contentDescription = "识别二维码",
+                                    tint = if (currentQrResults.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.White
+                                    }
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = {
                         currentItem?.let { item ->
                             scope.launch { downloadMedia(context, item) }
@@ -434,6 +515,229 @@ private fun MediaViewerScreen(
                 }
             }
         }
+
+        AnimatedVisibility(
+            visible = currentItem?.kind == MediaViewerKind.IMAGE && currentQrResults.isNotEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+        ) {
+            val singleNavigable = currentQrResults.singleOrNull()?.navigableUrl
+            FilledTonalButton(
+                onClick = {
+                    if (singleNavigable != null) {
+                        BrowserLauncher.open(context, singleNavigable)
+                    } else {
+                        activeQrResults = currentQrResults
+                    }
+                },
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.testTag("media_viewer_qr_jump_pill")
+            ) {
+                Icon(
+                    imageVector = AppIcons.QrCodeScanner,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        singleNavigable != null -> "识别到二维码 · 点击跳转"
+                        currentQrResults.size > 1 -> "识别到 ${currentQrResults.size} 个二维码 · 点击查看"
+                        else -> "识别到二维码 · 点击查看"
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    longPressItem?.let { item ->
+        ImageLongPressActionSheet(
+            hasDetectedQr = qrCache[item.url]?.isNotEmpty() == true,
+            onDismiss = { longPressItem = null },
+            onScanQr = {
+                longPressItem = null
+                triggerQrScan(item, true)
+            },
+            onSave = {
+                longPressItem = null
+                scope.launch { downloadMedia(context, item) }
+            },
+            onShare = {
+                longPressItem = null
+                scope.launch { shareMedia(context, item) }
+            },
+            onCopyUrl = {
+                longPressItem = null
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Media URL", item.url))
+                Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    activeQrResults?.let { results ->
+        QrCodeResultSheet(
+            results = results,
+            onDismiss = { activeQrResults = null },
+            onOpenInApp = { url ->
+                activeQrResults = null
+                BrowserLauncher.open(context, url)
+            },
+            onOpenExternal = { url ->
+                activeQrResults = null
+                BrowserLauncher.openExternal(context, url)
+            },
+            onCopy = { text ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("QR Code", text))
+                Toast.makeText(context, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImageLongPressActionSheet(
+    hasDetectedQr: Boolean,
+    onDismiss: () -> Unit,
+    onScanQr: () -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onCopyUrl: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+        ) {
+            ListItem(
+                onClick = onScanQr,
+                leadingContent = { Icon(AppIcons.QrCodeScanner, contentDescription = null) },
+                modifier = Modifier.testTag("media_viewer_sheet_scan_qr")
+            ) {
+                Text(if (hasDetectedQr) "查看识别到的二维码" else "识别图中二维码")
+            }
+            ListItem(
+                onClick = onSave,
+                leadingContent = { Icon(AppIcons.Download, contentDescription = null) }
+            ) {
+                Text("保存图片")
+            }
+            ListItem(
+                onClick = onShare,
+                leadingContent = { Icon(AppIcons.Share, contentDescription = null) }
+            ) {
+                Text("分享图片")
+            }
+            ListItem(
+                onClick = onCopyUrl,
+                leadingContent = { Icon(AppIcons.ContentCopy, contentDescription = null) }
+            ) {
+                Text("复制图片链接")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QrCodeResultSheet(
+    results: List<QrScanResult>,
+    onDismiss: () -> Unit,
+    onOpenInApp: (String) -> Unit,
+    onOpenExternal: (String) -> Unit,
+    onCopy: (String) -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = AppIcons.QrCodeScanner,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (results.size > 1) "识别到 ${results.size} 个二维码" else "二维码识别结果",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            results.forEachIndexed { index, qr ->
+                if (index > 0) {
+                    HorizontalDivider()
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = qr.rawText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onCopy(qr.rawText) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(AppIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("复制")
+                    }
+                    val url = qr.navigableUrl
+                    if (url != null) {
+                        val isHttp = url.startsWith("http://", ignoreCase = true) ||
+                            url.startsWith("https://", ignoreCase = true)
+                        if (isHttp) {
+                            OutlinedButton(
+                                onClick = { onOpenExternal(url) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("浏览器")
+                            }
+                        }
+                        Button(
+                            onClick = { onOpenInApp(url) },
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .testTag("qr_result_jump_button_$index")
+                        ) {
+                            Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("立即跳转")
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }
 
@@ -442,7 +746,8 @@ private fun ZoomableImagePage(
     item: MediaViewerItem,
     onZoomChange: (Boolean) -> Unit,
     onTap: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    onBitmapDecoded: (android.graphics.Bitmap) -> Unit = {}
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -496,6 +801,7 @@ private fun ZoomableImagePage(
             }
             if (bitmap != null) {
                 lastBitmap = bitmap.asImageBitmap()
+                onBitmapDecoded(bitmap)
             }
         }
     }

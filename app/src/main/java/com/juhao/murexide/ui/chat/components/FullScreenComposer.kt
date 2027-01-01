@@ -74,6 +74,8 @@ internal fun FullScreenComposerOverlay(
 
     val focusRequester = remember { FocusRequester() }
     var isPreviewMode by remember { mutableStateOf(false) }
+    var isToolbarCollapsed by remember { mutableStateOf(false) }
+    var showVoiceToTextSheet by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
 
     val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
@@ -213,6 +215,41 @@ internal fun FullScreenComposerOverlay(
         if (inputText.isEmpty()) 0 else inputText.count { it == '\n' } + 1
     }
     val canPreview = sendType != "text"
+
+    val autocompleteSuggestions = remember(localFieldValue.value, sendType, isPreviewMode) {
+        if (isPreviewMode) {
+            emptyList()
+        } else {
+            val field = localFieldValue.value
+            CodeAutocompleteEngine.computeSuggestions(
+                text = field.text,
+                selectionStart = field.selection.start,
+                selectionEnd = field.selection.end,
+                sendType = sendType
+            )
+        }
+    }
+
+    if (showVoiceToTextSheet) {
+        VoiceToTextSheet(
+            onInsertText = { dictated ->
+                val current = localFieldValue.value
+                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                    text = current.text,
+                    mentions = mentions,
+                    selection = current.selection,
+                    replacement = dictated
+                )
+                commitTextUpdate(
+                    newText = replaced.text,
+                    newMentions = replaced.mentions,
+                    newStart = replaced.selection.start,
+                    newEnd = replaced.selection.end
+                )
+            },
+            onDismiss = { showVoiceToTextSheet = false }
+        )
+    }
 
     Surface(
         modifier = modifier
@@ -392,7 +429,7 @@ internal fun FullScreenComposerOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(12.dp),
                         color = if (isError) {
                             MaterialTheme.colorScheme.errorContainer
                         } else {
@@ -429,202 +466,313 @@ internal fun FullScreenComposerOverlay(
                 }
             }
 
-            // Main editing / preview area
-            AnimatedContent(
-                targetState = isPreviewMode,
-                transitionSpec = {
-                    fadeIn(tween(160)) togetherWith fadeOut(tween(160))
-                },
+            // Main editing / preview area with floating capsule format toolbar & autocomplete overlay
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                label = "fullscreen_editor_preview_mode"
-            ) { previewing ->
-                if (previewing) {
-                    FullScreenFormatPreview(
-                        sendType = sendType,
-                        content = inputText,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    val editorScrollState = rememberScrollState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(editorScrollState)
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
-                    ) {
-                        MessageTextField(
-                            value = localFieldValue.value,
-                            mentions = mentions,
-                            enabled = true,
-                            textColor = MaterialTheme.colorScheme.onSurface,
-                            hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            textSizeSp = if (sendType == "html" || sendType == "a2ui") 14.5f else 16f,
-                            focusRequester = focusRequester,
-                            hintText = placeholder.ifBlank { placeholderForSendType(sendType) },
+                    .weight(1f)
+            ) {
+                AnimatedContent(
+                    targetState = isPreviewMode,
+                    transitionSpec = {
+                        fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "fullscreen_editor_preview_mode"
+                ) { previewing ->
+                    if (previewing) {
+                        FullScreenFormatPreview(
                             sendType = sendType,
-                            onValueChange = { new, updatedMentions, insertedText, insertPosition ->
-                                if (new.text != localFieldValue.value.text && new.composition == null) {
-                                    pushUndoSnapshot()
-                                }
-                                localFieldValue.value = new
-                                lastEmittedText = new.text
-                                lastEmittedMentions = updatedMentions
-                                onTextChange(
-                                    new.text,
-                                    updatedMentions,
-                                    new.selection.start,
-                                    new.selection.end
-                                )
-                                if (insertedText == "@") {
-                                    onMentionTriggered(insertPosition)
-                                }
-                            },
-                            onFocused = {},
-                            sendOnEnter = false,
-                            onSendKey = {},
-                            minLines = 12,
-                            maxLines = Int.MAX_VALUE,
-                            useMonospaceFont = sendType == "html" || sendType == "a2ui",
-                            contentAlignment = Alignment.TopStart,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 260.dp)
-                                .testTag("fullscreen_composer_text_field")
+                            content = inputText,
+                            modifier = Modifier.fillMaxSize()
                         )
+                    } else {
+                        val editorScrollState = rememberScrollState()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(editorScrollState)
+                                .padding(
+                                    start = 18.dp,
+                                    end = 18.dp,
+                                    top = 14.dp,
+                                    bottom = 120.dp
+                                )
+                        ) {
+                            MessageTextField(
+                                value = localFieldValue.value,
+                                mentions = mentions,
+                                enabled = true,
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                                hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                textSizeSp = if (sendType == "html" || sendType == "a2ui") 14.5f else 16f,
+                                focusRequester = focusRequester,
+                                hintText = placeholder.ifBlank { placeholderForSendType(sendType) },
+                                sendType = sendType,
+                                onValueChange = { new, updatedMentions, insertedText, insertPosition ->
+                                    if (new.text != localFieldValue.value.text && new.composition == null) {
+                                        pushUndoSnapshot()
+                                    }
+                                    localFieldValue.value = new
+                                    lastEmittedText = new.text
+                                    lastEmittedMentions = updatedMentions
+                                    onTextChange(
+                                        new.text,
+                                        updatedMentions,
+                                        new.selection.start,
+                                        new.selection.end
+                                    )
+                                    if (insertedText == "@") {
+                                        onMentionTriggered(insertPosition)
+                                    }
+                                },
+                                onFocused = {},
+                                sendOnEnter = false,
+                                onSendKey = {},
+                                minLines = 12,
+                                maxLines = Int.MAX_VALUE,
+                                useMonospaceFont = sendType == "html" || sendType == "a2ui",
+                                contentAlignment = Alignment.TopStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 260.dp)
+                                    .testTag("fullscreen_composer_text_field")
+                            )
+                        }
                     }
                 }
-            }
 
-            // Bottom format-specific toolbar (docked directly above IME)
-            AnimatedVisibility(
-                visible = !isPreviewMode,
-                enter = fadeIn(tween(150)) + expandVertically(tween(150)),
-                exit = fadeOut(tween(150)) + shrinkVertically(tween(150))
-            ) {
-                Surface(
-                    tonalElevation = 2.dp,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                // Floating autocomplete & format toolbar overlay above IME
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isPreviewMode,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(150)),
+                    exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CodeAutocompleteFloatingBar(
+                            suggestions = autocompleteSuggestions,
+                            onSelectCandidate = { candidate ->
+                                val current = localFieldValue.value
+                                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                                    text = current.text,
+                                    mentions = mentions,
+                                    selection = TextRange(candidate.replaceStart, candidate.replaceEnd),
+                                    replacement = candidate.insertText
+                                )
+                                val nextCursor = (candidate.replaceStart.coerceIn(0, current.text.length) +
+                                    candidate.cursorOffsetInInsert).coerceIn(0, replaced.text.length)
+                                commitTextUpdate(
+                                    newText = replaced.text,
+                                    newMentions = replaced.mentions,
+                                    newStart = nextCursor,
+                                    newEnd = nextCursor
+                                )
+                            }
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { performUndo() },
-                                enabled = undoStack.isNotEmpty(),
-                                modifier = Modifier.testTag("fullscreen_toolbar_undo")
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Undo,
-                                    contentDescription = "撤销",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { performRedo() },
-                                enabled = redoStack.isNotEmpty(),
-                                modifier = Modifier.testTag("fullscreen_toolbar_redo")
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Redo,
-                                    contentDescription = "重做",
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
 
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 2.dp)
-                                    .width(1.dp)
-                                    .height(22.dp)
-                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            )
-
-                            AnimatedContent(
-                                targetState = sendType,
-                                transitionSpec = {
-                                    fadeIn(tween(150)) togetherWith fadeOut(tween(150))
-                                },
-                                modifier = Modifier.weight(1f),
-                                label = "format_toolbar_tools"
-                            ) { activeType ->
-                                val activeTools = remember(activeType, chatType) {
-                                    formatToolsForType(activeType, canMention = chatType == 2)
-                                }
-                                Row(
+                        AnimatedContent(
+                            targetState = isToolbarCollapsed,
+                            transitionSpec = {
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                            },
+                            label = "floating_format_toolbar_collapse"
+                        ) { collapsed ->
+                            if (collapsed) {
+                                Surface(
+                                    onClick = { isToolbarCollapsed = false },
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                    tonalElevation = 4.dp,
+                                    shadowElevation = 8.dp,
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    ),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("fullscreen_floating_toolbar_expand")
                                 ) {
-                                    activeTools.forEach { tool ->
-                                        FormatToolChip(
-                                            tool = tool,
-                                            onClick = {
-                                                val currentVal = localFieldValue.value
-                                                val result = applyComposerFormatTool(
-                                                    text = currentVal.text,
-                                                    selectionStart = currentVal.selection.start,
-                                                    selectionEnd = currentVal.selection.end,
-                                                    tool = tool
-                                                )
-                                                if (result.text != currentVal.text ||
-                                                    result.selectionStart != currentVal.selection.start ||
-                                                    result.selectionEnd != currentVal.selection.end
-                                                ) {
-                                                    val preserveMentions = if (result.text == currentVal.text) {
-                                                        mentions
-                                                    } else {
-                                                        emptyList()
-                                                    }
-                                                    commitTextUpdate(
-                                                        newText = result.text,
-                                                        newMentions = preserveMentions,
-                                                        newStart = result.selectionStart,
-                                                        newEnd = result.selectionEnd
-                                                    )
-                                                    if (tool.kind == FormatToolKind.ACTION_MENTION) {
-                                                        onMentionTriggered(result.selectionStart - 1)
-                                                    }
-                                                }
-                                                result.feedbackMessage?.let { msg ->
-                                                    statusBanner = msg to result.isError
-                                                }
-                                            }
+                                    Row(
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.Tune,
+                                            contentDescription = "展开悬浮格式工具栏",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "格式工具",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
-                            }
-
-                            if (inputText.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        commitTextUpdate(
-                                            newText = "",
-                                            newMentions = emptyList(),
-                                            newStart = 0,
-                                            newEnd = 0
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("fullscreen_toolbar_clear")
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(26.dp),
+                                    tonalElevation = 4.dp,
+                                    shadowElevation = 10.dp,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("fullscreen_floating_toolbar")
                                 ) {
-                                    Icon(
-                                        imageVector = AppIcons.Delete,
-                                        contentDescription = "清空内容",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { performUndo() },
+                                            enabled = undoStack.isNotEmpty(),
+                                            modifier = Modifier.testTag("fullscreen_toolbar_undo")
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.Undo,
+                                                contentDescription = "撤销",
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { performRedo() },
+                                            enabled = redoStack.isNotEmpty(),
+                                            modifier = Modifier.testTag("fullscreen_toolbar_redo")
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.Redo,
+                                                contentDescription = "重做",
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { showVoiceToTextSheet = true },
+                                            modifier = Modifier.testTag("fullscreen_toolbar_voice_to_text")
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.GraphicEq,
+                                                contentDescription = "语音转文字",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 2.dp)
+                                                .width(1.dp)
+                                                .height(22.dp)
+                                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        )
+
+                                        AnimatedContent(
+                                            targetState = sendType,
+                                            transitionSpec = {
+                                                fadeIn(tween(150)) togetherWith fadeOut(tween(150))
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            label = "format_toolbar_tools"
+                                        ) { activeType ->
+                                            val activeTools = remember(activeType, chatType) {
+                                                formatToolsForType(activeType, canMention = chatType == 2)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                activeTools.forEach { tool ->
+                                                    FormatToolChip(
+                                                        tool = tool,
+                                                        onClick = {
+                                                            val currentVal = localFieldValue.value
+                                                            val result = applyComposerFormatTool(
+                                                                text = currentVal.text,
+                                                                selectionStart = currentVal.selection.start,
+                                                                selectionEnd = currentVal.selection.end,
+                                                                tool = tool
+                                                            )
+                                                            if (result.text != currentVal.text ||
+                                                                result.selectionStart != currentVal.selection.start ||
+                                                                result.selectionEnd != currentVal.selection.end
+                                                            ) {
+                                                                val preserveMentions = if (result.text == currentVal.text) {
+                                                                    mentions
+                                                                } else {
+                                                                    emptyList()
+                                                                }
+                                                                commitTextUpdate(
+                                                                    newText = result.text,
+                                                                    newMentions = preserveMentions,
+                                                                    newStart = result.selectionStart,
+                                                                    newEnd = result.selectionEnd
+                                                                )
+                                                                if (tool.kind == FormatToolKind.ACTION_MENTION) {
+                                                                    onMentionTriggered(result.selectionStart - 1)
+                                                                }
+                                                            }
+                                                            result.feedbackMessage?.let { msg ->
+                                                                statusBanner = msg to result.isError
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (inputText.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    commitTextUpdate(
+                                                        newText = "",
+                                                        newMentions = emptyList(),
+                                                        newStart = 0,
+                                                        newEnd = 0
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("fullscreen_toolbar_clear")
+                                            ) {
+                                                Icon(
+                                                    imageVector = AppIcons.Delete,
+                                                    contentDescription = "清空内容",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+
+                                        IconButton(
+                                            onClick = { isToolbarCollapsed = true },
+                                            modifier = Modifier.testTag("fullscreen_floating_toolbar_collapse")
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.KeyboardArrowDown,
+                                                contentDescription = "收起悬浮工具栏",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

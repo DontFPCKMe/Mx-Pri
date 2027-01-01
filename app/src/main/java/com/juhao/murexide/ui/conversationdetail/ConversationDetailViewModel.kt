@@ -22,6 +22,7 @@ import com.juhao.murexide.repository.GroupRepository
 import com.juhao.murexide.repository.InstructionRepository
 import com.juhao.murexide.repository.MessageRepository
 import com.juhao.murexide.repository.ShareRepository
+import com.juhao.murexide.repository.StickerDirectoryRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +69,8 @@ class ConversationDetailViewModel(
     private val communityRepository: CommunityRepository = CommunityRepository(token),
     private val shareRepository: ShareRepository = ShareRepository(),
     private val botRepository: BotRepository = BotRepository(),
-    private val backgroundRepository: ChatBackgroundRepository = ChatBackgroundRepository()
+    private val backgroundRepository: ChatBackgroundRepository = ChatBackgroundRepository(),
+    private val stickerDirectoryRepository: StickerDirectoryRepository = StickerDirectoryRepository()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -148,6 +150,7 @@ class ConversationDetailViewModel(
         loadDetail()
         if (chatType == 1) {
             loadCreatedBoards()
+            loadCreatedStickerPacks()
             checkBlockStatus()
         }
         checkAdded()
@@ -220,10 +223,16 @@ class ConversationDetailViewModel(
         val currentlyBlocked = _uiState.value.isBlocked
         _uiState.update { it.copy(isUpdatingBlock = true) }
         viewModelScope.launch {
+            val detail = _uiState.value.detail
             val action = if (currentlyBlocked) {
                 friendRepository.unblockUser(token, chatId)
             } else {
-                friendRepository.blockUser(token, chatId)
+                friendRepository.blockUser(
+                    token = token,
+                    userId = chatId,
+                    name = detail?.remarkName?.takeIf { it.isNotBlank() } ?: detail?.name.orEmpty(),
+                    avatarUrl = detail?.avatarUrl.orEmpty()
+                )
             }
             action.onSuccess {
                 val nowBlocked = !currentlyBlocked
@@ -523,6 +532,66 @@ class ConversationDetailViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    fun loadCreatedStickerPacks() {
+        val current = _uiState.value
+        if (chatType != 1 || current.isLoadingCreatedStickerPacks || current.hasLoadedCreatedStickerPacks) return
+        _uiState.update { it.copy(isLoadingCreatedStickerPacks = true) }
+        viewModelScope.launch {
+            stickerDirectoryRepository.getUserPacks(userId = chatId, limit = 50)
+                .onSuccess { page ->
+                    val packs = page.items.distinctBy { it.id }
+                    val initialCovers = buildMap {
+                        packs.forEach { pack ->
+                            val cachedUrl = stickerDirectoryRepository.getCachedPackStickers(pack.id)
+                                ?.firstOrNull()?.url?.takeIf { it.isNotBlank() }
+                            if (cachedUrl != null) {
+                                put(pack.id, cachedUrl)
+                            }
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            createdStickerPacks = packs,
+                            createdStickerPackCovers = it.createdStickerPackCovers + initialCovers,
+                            isLoadingCreatedStickerPacks = false,
+                            hasLoadedCreatedStickerPacks = true
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingCreatedStickerPacks = false,
+                            hasLoadedCreatedStickerPacks = true
+                        )
+                    }
+                }
+        }
+    }
+
+    fun ensureStickerPackCoversLoaded() {
+        val packs = _uiState.value.createdStickerPacks
+        if (packs.isEmpty()) return
+        val existingCovers = _uiState.value.createdStickerPackCovers
+        packs.forEach { pack ->
+            if (pack.stickerCount > 0 && !existingCovers.containsKey(pack.id)) {
+                viewModelScope.launch {
+                    stickerDirectoryRepository.getPackStickers(pack.id)
+                        .onSuccess { items ->
+                            val firstUrl = items.firstOrNull()?.url?.takeIf { it.isNotBlank() }
+                            if (firstUrl != null) {
+                                _uiState.update { state ->
+                                    state.copy(
+                                        createdStickerPackCovers = state.createdStickerPackCovers + (pack.id to firstUrl)
+                                    )
+                                }
+                            }
+                        }
+                }
+            }
         }
     }
 

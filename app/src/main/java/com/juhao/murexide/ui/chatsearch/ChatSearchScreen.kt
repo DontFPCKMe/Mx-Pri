@@ -130,7 +130,7 @@ fun ChatSearchScreen(
         state.timePreset,
         state.customStartMillis,
         state.customEndMillis,
-        state.selectedSender?.userId
+        state.selectedSenders
     ) {
         if (listState.firstVisibleItemIndex > 0) {
             listState.scrollToItem(0)
@@ -147,7 +147,7 @@ fun ChatSearchScreen(
 
     val hasNonKeywordFilter = state.category != SearchCategoryFilter.ALL ||
         state.timePreset != SearchTimePreset.ANY ||
-        state.selectedSender != null
+        state.selectedSenders.isNotEmpty()
 
     val timeChipLabel = remember(state.timePreset, state.customStartMillis, state.customEndMillis) {
         formatSearchTimeLabel(state.timePreset, state.customStartMillis, state.customEndMillis)
@@ -181,11 +181,7 @@ fun ChatSearchScreen(
                 AppSearchBar(
                     query = state.keyword,
                     onQueryChange = viewModel::onKeywordChange,
-                    placeholder = if (chatName.isNotBlank()) {
-                        "搜索 $chatName 的消息（支持搭配下方筛选）…"
-                    } else {
-                        "输入关键词搜索消息（支持搭配下方筛选）…"
-                    },
+                    placeholder = "搜索历史",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
@@ -237,29 +233,43 @@ fun ChatSearchScreen(
                         modifier = Modifier.testTag("chat_search_time_filter_chip")
                     )
 
-                    val selectedSender = state.selectedSender
+                    val selectedSenders = state.selectedSenders
+                    val senderChipLabel = remember(selectedSenders, chatType) {
+                        when (selectedSenders.size) {
+                            0 -> if (chatType == 2) "按群成员筛选" else "按发送用户筛选"
+                            1 -> {
+                                val first = selectedSenders.first()
+                                val prefix = if (chatType == 2) "成员" else "用户"
+                                "$prefix: ${first.name.ifBlank { first.userId }}"
+                            }
+                            else -> {
+                                val first = selectedSenders.first()
+                                "${first.name.ifBlank { first.userId }} 等 ${selectedSenders.size} 人"
+                            }
+                        }
+                    }
                     FilterChip(
-                        selected = selectedSender != null,
+                        selected = selectedSenders.isNotEmpty(),
                         onClick = { showSenderSheet = true },
                         label = {
                             Text(
-                                text = selectedSender?.let { "用户: ${it.name.ifBlank { it.userId }}" }
-                                    ?: if (chatType == 2) "按群成员筛选" else "按发送用户筛选",
+                                text = senderChipLabel,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 160.dp)
+                                modifier = Modifier.widthIn(max = 180.dp)
                             )
                         },
                         leadingIcon = {
-                            if (selectedSender != null && selectedSender.avatarUrl.isNotBlank()) {
+                            val singleSender = selectedSenders.singleOrNull()
+                            if (singleSender != null && singleSender.avatarUrl.isNotBlank()) {
                                 Avatar(
-                                    url = selectedSender.avatarUrl,
+                                    url = singleSender.avatarUrl,
                                     size = 20.dp,
                                     alwaysCircle = true
                                 )
                             } else {
                                 Icon(
-                                    imageVector = AppIcons.Person,
+                                    imageVector = if (selectedSenders.size > 1) AppIcons.Group else AppIcons.Person,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -308,7 +318,7 @@ fun ChatSearchScreen(
                 ) {
                     SearchGuidanceEmptyState(
                         isGroupChat = chatType == 2,
-                        onSelectCodeFilter = { viewModel.setCategory(SearchCategoryFilter.CODE) },
+                        onSelectFileFilter = { viewModel.setCategory(SearchCategoryFilter.FILE) },
                         onSelectMediaFilter = { viewModel.setCategory(SearchCategoryFilter.MEDIA) },
                         onOpenTimeFilter = { showTimeSheet = true },
                         onOpenSenderFilter = { showSenderSheet = true }
@@ -396,7 +406,7 @@ fun ChatSearchScreen(
                                     val pagination = if (
                                         chatId.isNotBlank() &&
                                         state.keyword.isBlank() &&
-                                        state.selectedSender == null &&
+                                        state.selectedSenders.isEmpty() &&
                                         state.timePreset == SearchTimePreset.ANY
                                     ) {
                                         MediaViewerPagination(chatId = chatId, chatType = chatType)
@@ -452,10 +462,11 @@ fun ChatSearchScreen(
         SenderFilterBottomSheet(
             isGroupChat = chatType == 2,
             senders = state.availableSenders,
-            selectedSender = state.selectedSender,
+            selectedSenders = state.selectedSenders,
             isLoadingSenders = state.isLoadingSenders,
             onSearchGroupMembers = viewModel::searchGroupMembers,
-            onSelectSender = viewModel::setSelectedSender,
+            onToggleSender = viewModel::toggleSelectedSender,
+            onClearSenders = viewModel::clearSelectedSenders,
             onDismiss = { showSenderSheet = false }
         )
     }
@@ -512,6 +523,9 @@ private fun SearchResultCard(
     val highlightBg = MaterialTheme.colorScheme.primaryContainer
     val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
 
+    val isFileMessage = remember(message.msgId, message.contentType, message.fileName, message.fileUrl) {
+        ChatSearchMatcher.isFileMessage(message)
+    }
     val codePreview = remember(message.msgId, message.content, message.contentType, message.fileName) {
         ChatSearchMatcher.extractCodePreview(message)
     }
@@ -522,8 +536,12 @@ private fun SearchResultCard(
     val isVideoMedia = videoUrl != null || message.contentType == MessageItem.CONTENT_TYPE_VIDEO
     val mediaPreviewUrl = videoUrl ?: primaryImageUrl
 
-    val bodyText = remember(message, codePreview) {
-        buildMessageDisplaySummary(message, hasDedicatedCodeCard = codePreview != null)
+    val bodyText = remember(message, codePreview, isFileMessage) {
+        buildMessageDisplaySummary(
+            message = message,
+            hasDedicatedCodeCard = codePreview != null,
+            hasDedicatedFileCard = isFileMessage
+        )
     }
 
     val highlightedBody = remember(bodyText, keyword, highlightBg, highlightFg) {
@@ -539,9 +557,10 @@ private fun SearchResultCard(
         }
     }
 
-    val typeBadge = remember(message.contentType, codePreview, isVideoMedia, primaryImageUrl) {
+    val typeBadge = remember(message.contentType, isFileMessage, codePreview, isVideoMedia, primaryImageUrl) {
         resolveMessageTypeBadge(
             message = message,
+            isFileMessage = isFileMessage,
             codeLanguage = codePreview?.first,
             isVideoMedia = isVideoMedia,
             hasImage = primaryImageUrl != null
@@ -618,6 +637,17 @@ private fun SearchResultCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isFileMessage) {
+                    SearchFilePreviewBox(
+                        fileName = message.fileName?.takeIf { it.isNotBlank() }
+                            ?: message.content.trim().removePrefix("[文件]").trim().ifBlank { "未命名文件" },
+                        fileSize = message.fileSize,
+                        keyword = keyword,
+                        highlightBg = highlightBg,
+                        highlightFg = highlightFg
                     )
                 }
 
@@ -751,6 +781,105 @@ private fun SearchCodePreviewBox(
 }
 
 @Composable
+private fun SearchFilePreviewBox(
+    fileName: String,
+    fileSize: Long?,
+    keyword: String,
+    highlightBg: Color,
+    highlightFg: Color
+) {
+    val ext = remember(fileName) {
+        fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    }
+    val fileIcon = remember(ext) {
+        when (ext) {
+            "pdf" -> AppIcons.PictureAsPdf
+            "zip", "rar", "7z", "tar", "gz", "apk", "aab" -> AppIcons.FolderZip
+            "mp3", "wav", "flac", "ogg", "m4a", "aac" -> AppIcons.AudioFile
+            "mp4", "mkv", "mov", "avi", "webm" -> AppIcons.VideoFile
+            "png", "jpg", "jpeg", "webp", "gif", "svg" -> AppIcons.Image
+            "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "c", "cpp", "rs", "go", "json", "xml", "html", "css", "sql", "sh" -> AppIcons.Code
+            else -> AppIcons.InsertDriveFile
+        }
+    }
+    val highlightedName = remember(fileName, keyword, highlightBg, highlightFg) {
+        buildAnnotatedString {
+            append(fileName)
+            applyKeywordHighlightSpans(
+                text = fileName,
+                keyword = keyword,
+                highlightBg = highlightBg,
+                highlightFg = highlightFg
+            )
+        }
+    }
+    val subtitle = remember(ext, fileSize) {
+        buildList {
+            if (ext.isNotBlank()) add(ext.uppercase(Locale.ROOT))
+            formatSearchFileSize(fileSize)?.let { add(it) }
+        }.joinToString(" · ").ifBlank { "文件附件" }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = fileIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = highlightedName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun formatSearchFileSize(bytes: Long?): String? {
+    val size = bytes?.takeIf { it > 0L } ?: return null
+    return when {
+        size < 1024L -> "$size B"
+        size < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", size / 1024.0)
+        size < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", size / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+@Composable
 private fun SearchMediaPreviewThumbnail(
     context: android.content.Context,
     mediaUrl: String,
@@ -772,52 +901,34 @@ private fun SearchMediaPreviewThumbnail(
             .build()
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    Box(
+        modifier = Modifier
+            .size(width = 124.dp, height = 84.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(width = 124.dp, height = 84.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = if (isVideo) "视频预览" else "图片预览",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = AppIcons.PlayCircle,
-                        contentDescription = "播放视频",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
+        AsyncImage(
+            model = imageRequest,
+            contentDescription = if (isVideo) "视频预览" else "图片预览",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (isVideo) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.PlayCircle,
+                    contentDescription = "播放视频",
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
             }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = if (isVideo) "点击缩略图预览视频" else "点击缩略图查看大图",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "点击卡片跳转至聊天上下文",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
         }
     }
 }
@@ -879,7 +990,7 @@ private fun SearchPaginationFooter(
 @Composable
 private fun SearchGuidanceEmptyState(
     isGroupChat: Boolean,
-    onSelectCodeFilter: () -> Unit,
+    onSelectFileFilter: () -> Unit,
     onSelectMediaFilter: () -> Unit,
     onOpenTimeFilter: () -> Unit,
     onOpenSenderFilter: () -> Unit
@@ -914,7 +1025,7 @@ private fun SearchGuidanceEmptyState(
         )
 
         Text(
-            text = "输入关键词检索全文，或直接使用快捷条件浏览代码片段、图片视频、特定日期与指定用户的发言",
+            text = "输入关键词检索全文，或直接使用快捷条件浏览文件附件、图片视频、特定日期与指定成员的发言",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -926,16 +1037,16 @@ private fun SearchGuidanceEmptyState(
             modifier = Modifier.padding(top = 4.dp)
         ) {
             AssistChip(
-                onClick = onSelectCodeFilter,
-                label = { Text("查看代码消息") },
+                onClick = onSelectFileFilter,
+                label = { Text("查看文件消息") },
                 leadingIcon = {
                     Icon(
-                        imageVector = AppIcons.Code,
+                        imageVector = AppIcons.AttachFile,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                 },
-                modifier = Modifier.testTag("quick_filter_code_chip")
+                modifier = Modifier.testTag("quick_filter_file_chip")
             )
             AssistChip(
                 onClick = onSelectMediaFilter,
@@ -1113,17 +1224,18 @@ private fun MessageItem.toMediaViewerItemOrNull(): MediaViewerItem? {
 
 private fun resolveMessageTypeBadge(
     message: MessageItem,
+    isFileMessage: Boolean,
     codeLanguage: String?,
     isVideoMedia: Boolean,
     hasImage: Boolean
 ): String? = when {
+    isFileMessage -> "文件"
     message.contentType == MessageItem.CONTENT_TYPE_A2UI -> "A2UI"
     message.contentType == MessageItem.CONTENT_TYPE_HTML -> "HTML"
     codeLanguage != null -> "代码"
     isVideoMedia -> "视频"
     hasImage -> "图片"
     message.contentType == MessageItem.CONTENT_TYPE_MARKDOWN -> "Markdown"
-    message.contentType == MessageItem.CONTENT_TYPE_FILE -> "文件"
     message.contentType == MessageItem.CONTENT_TYPE_POST -> "文章"
     message.contentType == MessageItem.CONTENT_TYPE_AUDIO -> "语音"
     else -> null
@@ -1131,8 +1243,10 @@ private fun resolveMessageTypeBadge(
 
 private fun buildMessageDisplaySummary(
     message: MessageItem,
-    hasDedicatedCodeCard: Boolean
+    hasDedicatedCodeCard: Boolean,
+    hasDedicatedFileCard: Boolean
 ): String {
+    if (hasDedicatedFileCard) return ""
     return when (message.contentType) {
         MessageItem.CONTENT_TYPE_A2UI -> ""
         MessageItem.CONTENT_TYPE_HTML -> {
@@ -1160,7 +1274,7 @@ private fun buildMessageDisplaySummary(
         }
         MessageItem.CONTENT_TYPE_FILE -> {
             val name = message.fileName.orEmpty().ifBlank { message.content.trim() }
-            if (hasDedicatedCodeCard) "" else "[文件] $name".trim()
+            if (hasDedicatedCodeCard || hasDedicatedFileCard) "" else "[文件] $name".trim()
         }
         MessageItem.CONTENT_TYPE_POST -> {
             buildString {

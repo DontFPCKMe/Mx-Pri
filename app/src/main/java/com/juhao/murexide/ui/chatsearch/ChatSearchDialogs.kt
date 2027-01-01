@@ -1,7 +1,14 @@
 package com.juhao.murexide.ui.chatsearch
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +18,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DatePickerDialog
@@ -24,6 +34,7 @@ import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SelectableDates
@@ -385,14 +396,19 @@ internal fun CustomDateRangePickerDialog(
 internal fun SenderFilterBottomSheet(
     isGroupChat: Boolean,
     senders: List<SearchSenderOption>,
-    selectedSender: SearchSenderOption?,
+    selectedSenders: List<SearchSenderOption>,
     isLoadingSenders: Boolean,
     onSearchGroupMembers: (String) -> Unit,
-    onSelectSender: (SearchSenderOption?) -> Unit,
+    onToggleSender: (SearchSenderOption) -> Unit,
+    onClearSenders: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
+
+    val selectedIds = remember(selectedSenders) {
+        selectedSenders.mapTo(HashSet()) { it.userId }
+    }
 
     val filteredSenders = remember(senders, searchQuery) {
         val trimmed = searchQuery.trim()
@@ -413,7 +429,7 @@ internal fun SenderFilterBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.76f)
+                .fillMaxHeight(0.8f)
                 .navigationBarsPadding()
         ) {
             Row(
@@ -422,22 +438,33 @@ internal fun SenderFilterBottomSheet(
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isGroupChat) "选择群成员筛选" else "选择发送用户筛选",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                if (selectedSender != null) {
-                    TextButton(
-                        onClick = {
-                            onSelectSender(null)
-                            onDismiss()
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            selectedSenders.isEmpty() ->
+                                if (isGroupChat) "选择群成员筛选（支持多选）" else "选择发送用户筛选"
+                            isGroupChat ->
+                                "选择群成员筛选（已选 ${selectedSenders.size} 人）"
+                            else ->
+                                "选择发送用户筛选（已选 ${selectedSenders.size} 人）"
                         },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (selectedSenders.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearSenders,
                         modifier = Modifier.testTag("sender_filter_reset_button")
                     ) {
                         Text("清除")
                     }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("sender_filter_done_button")
+                ) {
+                    Text("完成")
                 }
             }
 
@@ -456,20 +483,74 @@ internal fun SenderFilterBottomSheet(
                     .testTag("sender_filter_search_bar")
             )
 
+            AnimatedVisibility(
+                visible = selectedSenders.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    selectedSenders.forEach { sender ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onToggleSender(sender) },
+                            label = {
+                                Text(
+                                    text = sender.name.ifBlank { sender.userId },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 120.dp)
+                                )
+                            },
+                            avatar = {
+                                if (sender.avatarUrl.isNotBlank()) {
+                                    Avatar(
+                                        url = sender.avatarUrl,
+                                        size = 20.dp,
+                                        alwaysCircle = true
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = AppIcons.Person,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = AppIcons.Close,
+                                    contentDescription = "移除 ${sender.name.ifBlank { sender.userId }}",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("selected_sender_chip_${sender.userId}")
+                        )
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (searchQuery.isBlank()) {
                     item(key = "__all_senders__") {
-                        val allSelected = selectedSender == null
+                        val allSelected = selectedSenders.isEmpty()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 56.dp)
                                 .clickable {
-                                    onSelectSender(null)
+                                    onClearSenders()
                                     onDismiss()
                                 }
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .padding(horizontal = 20.dp, vertical = 10.dp)
                                 .testTag("search_sender_option_all"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -552,14 +633,21 @@ internal fun SenderFilterBottomSheet(
                     }
                 } else {
                     items(filteredSenders, key = { it.userId }) { sender ->
-                        val isSelected = selectedSender?.userId == sender.userId
+                        val isSelected = sender.userId in selectedIds
+                        val rowBg by animateColorAsState(
+                            targetValue = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                            },
+                            label = "sender_row_bg"
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onSelectSender(sender)
-                                    onDismiss()
-                                }
+                                .heightIn(min = 56.dp)
+                                .background(rowBg)
+                                .clickable { onToggleSender(sender) }
                                 .padding(horizontal = 20.dp, vertical = 10.dp)
                                 .testTag("search_sender_option_${sender.userId}"),
                             verticalAlignment = Alignment.CenterVertically
@@ -612,15 +700,17 @@ internal fun SenderFilterBottomSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (isSelected) {
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = AppIcons.Check,
-                                    contentDescription = "已选中",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Spacer(Modifier.width(10.dp))
+                            Icon(
+                                imageVector = if (isSelected) AppIcons.CheckBox else AppIcons.CheckBoxOutlineBlank,
+                                contentDescription = if (isSelected) "已选中" else "未选中",
+                                tint = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }

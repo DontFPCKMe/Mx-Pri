@@ -142,17 +142,28 @@ internal fun MessageTextField(
                     displayValue = committedValue
                     onSendKey()
                 } else {
-                    val result = if (textEdit != null) {
+                    val assistedValue = CodeAutocompleteEngine.applySmartCodeTyping(
+                        oldValue = committedValue,
+                        newValue = newValue,
+                        sendType = sendType,
+                        hasMentions = committedMentions.isNotEmpty()
+                    )
+                    val effectiveEdit = if (assistedValue === newValue) {
+                        textEdit
+                    } else {
+                        computeTextEdit(committedValue, assistedValue)
+                    }
+                    val result = if (effectiveEdit != null) {
                         MentionUtils.processEdit(
                             old = committedValue,
-                            new = newValue,
+                            new = assistedValue,
                             mentions = committedMentions,
-                            textEdit = textEdit
+                            textEdit = effectiveEdit
                         )
                     } else {
                         MentionUtils.processEdit(
                             old = committedValue,
-                            new = newValue,
+                            new = assistedValue,
                             mentions = committedMentions
                         )
                     }

@@ -2,6 +2,8 @@ package com.juhao.murexide.data.local
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.juhao.murexide.data.BlacklistedUserItem
+import com.juhao.murexide.data.CoinRecordItem
 import com.juhao.murexide.data.ConversationItem
 import com.juhao.murexide.data.ConversationKey
 import com.juhao.murexide.data.MessageItem
@@ -23,6 +25,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.round
 
 object LocalCache {
     const val KIND_CONTACTS = "contacts"
@@ -30,6 +41,8 @@ object LocalCache {
     const val KIND_PROFILE = "profile"
     const val KIND_DETAIL = "detail"
     const val KIND_MEMBERS = "members"
+    const val KIND_BLACKLIST = "blacklist"
+    const val KIND_COIN_HISTORY = "coin_history"
 
     private const val CONVERSATION_MD5_KEY = "conversation_md5"
     private const val CONTACT_MD5_KEY = "contact_md5"
@@ -48,6 +61,8 @@ object LocalCache {
     @Volatile private var cacheEnabled: Boolean = true
     private var settingsStorage: SettingsStorage? = null
     private var settingsJob: Job? = null
+    private val inMemoryBlacklists = ConcurrentHashMap<String, List<BlacklistedUserItem>>()
+    private val inMemoryCoinRecords = ConcurrentHashMap<String, List<CoinRecordItem>>()
 
     fun initialize(context: Context, scope: CoroutineScope, initialCacheEnabled: Boolean) {
         database = LocalCacheDatabase.getInstance(context)
@@ -380,7 +395,116 @@ object LocalCache {
         return cached.expiresAt == 0L || cached.expiresAt > System.currentTimeMillis()
     }
 
+    suspend fun getBlacklistedUsers(accountId: String): List<BlacklistedUserItem> =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext emptyList()
+            val raw = runCatching {
+                database?.payloads()?.get(accountId, KIND_BLACKLIST, "users")?.payload
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    json.decodeFromString(ListSerializer(BlacklistedUserItem.serializer()), raw)
+                }.getOrNull()
+                if (decoded != null) {
+                    inMemoryBlacklists[accountId] = decoded
+                    return@withContext decoded
+                }
+            }
+            inMemoryBlacklists[accountId].orEmpty()
+        }
+
+    suspend fun putBlacklistedUsers(accountId: String, items: List<BlacklistedUserItem>) =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext
+            val deduped = items.distinctBy { it.userId }
+            inMemoryBlacklists[accountId] = deduped
+            runCatching {
+                val payload = json.encodeToString(
+                    ListSerializer(BlacklistedUserItem.serializer()),
+                    deduped
+                )
+                database?.payloads()?.put(
+                    CachedPayloadEntity(
+                        accountId = accountId,
+                        kind = KIND_BLACKLIST,
+                        scope = "users",
+                        payload = payload,
+                        updatedAt = System.currentTimeMillis(),
+                        expiresAt = 0L
+                    )
+                )
+            }
+        }
+
+    suspend fun getLocalCoinRecords(accountId: String): List<CoinRecordItem> =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext emptyList()
+            val raw = runCatching {
+                database?.payloads()?.get(accountId, KIND_COIN_HISTORY, "records")?.payload
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    json.decodeFromString(ListSerializer(CoinRecordItem.serializer()), raw)
+                }.getOrNull()
+                if (decoded != null) {
+                    inMemoryCoinRecords[accountId] = decoded
+                    return@withContext decoded
+                }
+            }
+            inMemoryCoinRecords[accountId].orEmpty()
+        }
+
+    suspend fun recordCoinBalanceDeltaIfChanged(accountId: String, newCoin: Double) =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext
+            val previousCoin = runCatching {
+                val cachedInfo = database?.payloads()?.get(accountId, KIND_PROFILE, "info")?.payload
+                if (cachedInfo.isNullOrBlank()) {
+                    null
+                } else {
+                    val obj = json.parseToJsonElement(cachedInfo) as? JsonObject
+                    (obj?.get("coin") as? JsonPrimitive)?.doubleOrNull
+                }
+            }.getOrNull() ?: return@withContext
+
+            val delta = round((newCoin - previousCoin) * 100.0) / 100.0
+            if (abs(delta) < 0.005) return@withContext
+
+            val now = System.currentTimeMillis()
+            val timeStr = runCatching {
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(now))
+            }.getOrDefault("")
+            val entry = CoinRecordItem(
+                id = now,
+                amount = delta,
+                reason = if (delta >= 0) "金币余额增加" else "金币余额支出",
+                timeText = timeStr,
+                balance = round(newCoin * 100.0) / 100.0
+            )
+            val existing = getLocalCoinRecords(accountId)
+            val updated = (listOf(entry) + existing).take(100)
+            inMemoryCoinRecords[accountId] = updated
+            runCatching {
+                val payload = json.encodeToString(
+                    ListSerializer(CoinRecordItem.serializer()),
+                    updated
+                )
+                database?.payloads()?.put(
+                    CachedPayloadEntity(
+                        accountId = accountId,
+                        kind = KIND_COIN_HISTORY,
+                        scope = "records",
+                        payload = payload,
+                        updatedAt = now,
+                        expiresAt = 0L
+                    )
+                )
+            }
+        }
+
     suspend fun purgeAccount(accountId: String) = withContext(Dispatchers.IO) {
+        inMemoryBlacklists.remove(accountId)
+        inMemoryCoinRecords.remove(accountId)
         val database = db()
         database.states().deleteAccount(accountId)
         database.openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")

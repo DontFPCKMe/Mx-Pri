@@ -162,12 +162,80 @@ fun MessageInput(
         .enterKeyToSendFlow
         .collectAsStateWithLifecycle(initialValue = false)
 
+    var showVoiceToTextSheet by remember { mutableStateOf(false) }
+
+    val autocompleteSuggestions = remember(localFieldValue.value, sendType) {
+        val field = localFieldValue.value
+        CodeAutocompleteEngine.computeSuggestions(
+            text = field.text,
+            selectionStart = field.selection.start,
+            selectionEnd = field.selection.end,
+            sendType = sendType
+        )
+    }
+
+    if (showVoiceToTextSheet) {
+        VoiceToTextSheet(
+            onInsertText = { dictated ->
+                val current = localFieldValue.value
+                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                    text = current.text,
+                    mentions = mentions,
+                    selection = current.selection,
+                    replacement = dictated
+                )
+                localFieldValue.value = TextFieldValue(
+                    text = replaced.text,
+                    selection = replaced.selection
+                )
+                lastEmittedText = replaced.text
+                lastEmittedMentions = replaced.mentions
+                onTextChange(
+                    replaced.text,
+                    replaced.mentions,
+                    replaced.selection.start,
+                    replaced.selection.end
+                )
+            },
+            onDismiss = { showVoiceToTextSheet = false }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp, bottom = 4.dp)
             .testTag("message_input_container")
     ) {
+        CodeAutocompleteFloatingBar(
+            suggestions = autocompleteSuggestions,
+            onSelectCandidate = { candidate ->
+                val current = localFieldValue.value
+                val replaced = com.juhao.murexide.utils.MentionUtils.replaceRange(
+                    text = current.text,
+                    mentions = mentions,
+                    selection = TextRange(candidate.replaceStart, candidate.replaceEnd),
+                    replacement = candidate.insertText
+                )
+                val nextCursor = (candidate.replaceStart.coerceIn(0, current.text.length) +
+                    candidate.cursorOffsetInInsert).coerceIn(0, replaced.text.length)
+                val nextSelection = TextRange(nextCursor, nextCursor)
+                localFieldValue.value = TextFieldValue(
+                    text = replaced.text,
+                    selection = nextSelection
+                )
+                lastEmittedText = replaced.text
+                lastEmittedMentions = replaced.mentions
+                onTextChange(
+                    replaced.text,
+                    replaced.mentions,
+                    nextCursor,
+                    nextCursor
+                )
+            },
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+
         // Tier 1: Spacious full-width writing surface + one-tap full-screen button
         Row(
             modifier = Modifier
@@ -241,6 +309,7 @@ fun MessageInput(
                 onAddAlbumClick = onAddAlbumClick,
                 onAddFileClick = onAddFileClick,
                 onVoiceClick = onVoiceClick,
+                onVoiceToTextClick = { showVoiceToTextSheet = true },
                 onOpenFullScreen = onOpenFullScreen,
                 limitedMsgType = limitedMsgType
             )
@@ -284,6 +353,18 @@ fun MessageInput(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     modifier = Modifier.size(22.dp)
+                )
+            }
+
+            IconButton(
+                onClick = { showVoiceToTextSheet = true },
+                modifier = Modifier.testTag("message_input_voice_to_text_button")
+            ) {
+                Icon(
+                    imageVector = AppIcons.GraphicEq,
+                    contentDescription = "语音转文字",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
@@ -805,6 +886,7 @@ private fun MoreActionsButton(
     onAddAlbumClick: () -> Unit,
     onAddFileClick: () -> Unit,
     onVoiceClick: () -> Unit = {},
+    onVoiceToTextClick: () -> Unit = {},
     onOpenFullScreen: () -> Unit = {},
     limitedMsgType: List<Int> = emptyList()
 ) {
@@ -874,6 +956,16 @@ private fun MoreActionsButton(
                     Icon(AppIcons.Mic, contentDescription = null)
                 },
                 enabled = MessageItem.CONTENT_TYPE_AUDIO !in limitedMsgType
+            )
+            DropdownMenuItem(
+                text = { Text("语音转文字") },
+                onClick = {
+                    showMenu = false
+                    onVoiceToTextClick()
+                },
+                leadingIcon = {
+                    Icon(AppIcons.GraphicEq, contentDescription = null)
+                }
             )
             DropdownMenuItem(
                 text = { Text("全屏编辑") },
