@@ -23,7 +23,8 @@ android {
         minSdk = 24
         targetSdk = 37
         versionCode = 4
-        versionName = "1.0.3"
+        val baseVersionName = "1.0.3"
+        versionName = providers.gradleProperty("customVersion").orElse(baseVersionName).get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

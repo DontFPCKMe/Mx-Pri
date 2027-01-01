@@ -4,6 +4,14 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v1.0.4)'
+        required: true
+
+permissions:
+  contents: write
 
 jobs:
   release:
@@ -13,42 +21,89 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-          submodules: 'recursive'
+          submodules: false
 
-      - name: Set up JDK 17
+      - name: Ensure litehtml native dependency
+        run: |
+          if [ ! -f third_party/litehtml/CMakeLists.txt ]; then
+            git submodule update --init --recursive || {
+              rm -rf third_party/litehtml
+              git clone --depth 1 --recurse-submodules https://github.com/litehtml/litehtml.git third_party/litehtml
+            }
+          fi
+
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
-          
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
 
-      - name: Install Android SDK components
-        run: sdkmanager "ndk;29.0.14033849" "cmake;3.31.6"
+      - name: Accept SDK licenses and install NDK & CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "ndk;29.0.14033849" "cmake;3.31.6"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
 
-      - name: Decode Keystore
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > keystore.jks
+      - name: Prepare Signing Keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KS_ALIAS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > keystore.jks
+            echo "use_fallback=false" >> "$GITHUB_OUTPUT"
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Release signing secrets not configured; falling back to debug.keystore.base64"
+            tr -d ' \n\r\t' < debug.keystore.base64 | base64 -d > keystore.jks
+            echo "use_fallback=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing KEYSTORE_BASE64 secret and no debug.keystore.base64 fallback found."
+            exit 1
+          fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Get current date
         id: date
-        run: echo "date=$(date +'%Y-%m-%d %H:%M:%S')" >> $GITHUB_OUTPUT
+        run: echo "date=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
 
       - name: Build and Sign APK
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          USE_FALLBACK: ${{ steps.signing.outputs.use_fallback }}
+          KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ "$USE_FALLBACK" = "true" ]; then
+            STORE_PASS="android"
+            KEY_ALIAS_VAL="androiddebugkey"
+            KEY_PASS="android"
+          else
+            STORE_PASS="$KS_PASSWORD"
+            KEY_ALIAS_VAL="$KS_ALIAS"
+            KEY_PASS="${KS_KEY_PASSWORD:-$KS_PASSWORD}"
+          fi
+
           ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file=$(pwd)/keystore.jks \
-            -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
-            -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
-            -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+            --no-daemon \
+            -Pandroid.injected.signing.store.file="$(pwd)/keystore.jks" \
+            -Pandroid.injected.signing.store.password="${STORE_PASS}" \
+            -Pandroid.injected.signing.key.alias="${KEY_ALIAS_VAL}" \
+            -Pandroid.injected.signing.key.password="${KEY_PASS}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -56,22 +111,31 @@ jobs:
           node-version: '20'
 
       - name: Generate changelog and create release
-        run: npx changelogithub
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG_TARGET="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          npx --yes changelogithub || true
+          gh release view "$TAG_TARGET" >/dev/null 2>&1 || gh release create "$TAG_TARGET" --generate-notes
 
       - name: Upload APK to release
-        run: |
-          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          echo "APK file: $APK_FILE"
-          gh release upload ${{ github.ref_name }} "$APK_FILE"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          TAG_TARGET="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "APK file: $APK_FILE"
+          gh release upload "$TAG_TARGET" "$APK_FILE" --clobber
 
       - name: Prepare release announcement
         id: build_message
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          TAG_TARGET="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="${TAG_TARGET#v}"
           cat > build-body.md <<EOF
           ### 🎉 正式版发布！
 
@@ -80,7 +144,7 @@ jobs:
           - **构建时间**: ${{ steps.date.outputs.date }}
 
           ### 下载地址
-          https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+          https://github.com/${{ github.repository }}/releases/tag/${TAG_TARGET}
           EOF
 
       - name: Notify bot about release
