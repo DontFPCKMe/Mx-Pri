@@ -87,6 +87,7 @@ import com.juhao.murexide.ui.chat.components.BoardPanel
 import com.juhao.murexide.ui.chat.components.MessageInput
 import com.juhao.murexide.ui.chat.components.EmojiPanel
 import com.juhao.murexide.ui.chat.components.EditHistoryDialog
+import com.juhao.murexide.ui.chat.components.FullScreenComposerOverlay
 import com.juhao.murexide.ui.chat.components.InstructionPanel
 import com.juhao.murexide.ui.chat.components.InstructionFormDialog
 import com.juhao.murexide.ui.chat.components.UploadProgressBar
@@ -200,6 +201,7 @@ private fun ChatComposer(
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
     onPickVoiceFile: () -> Unit = {},
+    onOpenFullScreen: () -> Unit = {},
     focusRequester: FocusRequester,
     onInputFocused: () -> Unit,
     limitedMsgType: List<Int> = emptyList(),
@@ -242,6 +244,7 @@ private fun ChatComposer(
             isInstructionPanelVisible = isInstructionPanelVisible,
             onInstructionClick = onInstructionClick,
             onVoiceClick = onVoiceClick,
+            onOpenFullScreen = onOpenFullScreen,
             mentions = composerState.mentions,
             onMentionTriggered = { position ->
                 if (chatType == 2) viewModel.showMentionPicker(position)
@@ -343,6 +346,7 @@ fun ChatScreen(
     var currentMsgHistoryToShow by remember { mutableStateOf<String?>(null) }
     var reportMessage by remember { mutableStateOf<MessageItem?>(null) }
     var showStickerStoreSheet by remember { mutableStateOf(false) }
+    var showFullScreenComposer by rememberSaveable { mutableStateOf(false) }
     currentMsgHistoryToShow?.let {
         EditHistoryDialog(
             token = viewModel.token,
@@ -1040,8 +1044,9 @@ fun ChatScreen(
         }
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         containerColor = chatBackgroundColor,
         snackbarHost = {
             SnackbarHost(hostState = snackbarHostState)
@@ -1775,6 +1780,13 @@ fun ChatScreen(
                                 onCancelRecording = { viewModel.cancelVoiceRecording() },
                                 onSendRecording = { viewModel.stopVoiceRecording() },
                                 onPickVoiceFile = { pickVoiceFile() },
+                                onOpenFullScreen = {
+                                    isMeasuringIme = false
+                                    pendingInputPanel = null
+                                    viewModel.hideStickerPanel()
+                                    viewModel.hideInstructionPanel()
+                                    showFullScreenComposer = true
+                                },
                                 focusRequester = inputFocusRequester,
                                 onInputFocused = {
                                     if (pendingInputPanel != null) return@ChatComposer
@@ -2316,6 +2328,55 @@ fun ChatScreen(
                 )
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showFullScreenComposer,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 6 },
+        exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 6 }
+    ) {
+        val fullComposerState by viewModel.composerState.collectAsStateWithLifecycle()
+        val effectiveLimitedMsgType = if (uiState.isAdmin) emptyList() else uiState.limitedMsgType
+        val contextTitle = when {
+            uiState.editingMessage != null -> "编辑消息"
+            uiState.pendingCommandId != null -> "指令：${uiState.pendingCommandName.orEmpty()}"
+            uiState.replyTo != null -> "回复 ${uiState.replyTo?.senderName ?: "用户"}"
+            else -> "全屏编辑"
+        }
+        val contextSubtitle = when {
+            uiState.editingMessage != null -> uiState.editingMessage?.getDisplayContent()
+            uiState.replyTo != null -> uiState.replyTo?.getDisplayContent()
+            else -> null
+        }
+        FullScreenComposerOverlay(
+            inputText = fullComposerState.text,
+            inputSelectionStart = fullComposerState.selectionStart,
+            inputSelectionEnd = fullComposerState.selectionEnd,
+            mentions = fullComposerState.mentions,
+            sendType = fullComposerState.sendType,
+            isSending = uiState.isSending,
+            chatType = chatType,
+            limitedMsgType = effectiveLimitedMsgType,
+            contextBannerTitle = contextTitle,
+            contextBannerSubtitle = contextSubtitle,
+            placeholder = uiState.pendingCommandHint ?: "",
+            onSendTypeChange = viewModel::setSendType,
+            onTextChange = { text, mentions, selectionStart, selectionEnd ->
+                viewModel.updateInputText(
+                    text = text,
+                    mentions = mentions,
+                    selectionStart = selectionStart,
+                    selectionEnd = selectionEnd
+                )
+            },
+            onMentionTriggered = { position ->
+                if (chatType == 2) viewModel.showMentionPicker(position)
+            },
+            onSendClick = { viewModel.sendMessage() },
+            onCancelSend = viewModel::cancelSend,
+            onDismiss = { showFullScreenComposer = false }
+        )
+    }
     }
 
     if (uiState.mentionPicker.isVisible) {

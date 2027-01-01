@@ -25,6 +25,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -59,6 +60,10 @@ internal fun MessageTextField(
     onFocused: () -> Unit,
     sendOnEnter: Boolean = false,
     onSendKey: () -> Unit = {},
+    minLines: Int = 1,
+    maxLines: Int = 5,
+    useMonospaceFont: Boolean = false,
+    contentAlignment: Alignment = Alignment.CenterStart,
     modifier: Modifier = Modifier
 ) {
     val cursorColor = MaterialTheme.colorScheme.primary
@@ -190,29 +195,35 @@ internal fun MessageTextField(
         textStyle = TextStyle(
             color = textColor,
             fontSize = textSizeSp.sp,
-            lineHeight = (textSizeSp * 1.45).sp
+            lineHeight = (textSizeSp * 1.48).sp,
+            fontFamily = if (useMonospaceFont) FontFamily.Monospace else FontFamily.Default
         ),
         visualTransformation = syntaxVisualTransformation,
         cursorBrush = SolidColor(cursorColor),
         keyboardOptions = KeyboardOptions(
             imeAction = ImeAction.None,
             keyboardType = KeyboardType.Text,
-            capitalization = KeyboardCapitalization.Sentences
+            capitalization = if (useMonospaceFont) {
+                KeyboardCapitalization.None
+            } else {
+                KeyboardCapitalization.Sentences
+            }
         ),
         keyboardActions = KeyboardActions.Default,
         singleLine = false,
-        minLines = 1,
-        maxLines = 5,
+        minLines = minLines,
+        maxLines = maxLines,
         decorationBox = { innerTextField ->
             Box(
                 modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.CenterStart
+                contentAlignment = contentAlignment
             ) {
                 if (displayValue.text.isEmpty()) {
                     Text(
                         text = hintText,
                         color = hintColor,
                         fontSize = textSizeSp.sp,
+                        fontFamily = if (useMonospaceFont) FontFamily.Monospace else FontFamily.Default,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
