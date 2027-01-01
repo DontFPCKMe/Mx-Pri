@@ -5,16 +5,10 @@ import com.juhao.murexide.network.NetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -508,69 +502,21 @@ class ExpressionRepository {
         }
     }
 
-    /** 获取表情商店推荐表情包列表 (/v1/sticker/recommend-list) */
+    /** 通过云湖表情包目录接口 (https://yhsticker.us.ci) 获取最新表情包列表 */
     suspend fun getRecommendedStickerPacks(
-        token: String,
+        @Suppress("UNUSED_PARAMETER") token: String,
         page: Int = 1,
         size: Int = 20
     ): Result<List<StickerPack>> {
-        return withContext(Dispatchers.IO) {
-            val paths = listOf(
-                "/v1/sticker/recommend-list",
-                "/v1/sticker/store-list",
-                "/v1/sticker/hot-list"
+        val safePage = page.coerceAtLeast(1)
+        val safeSize = size.coerceIn(1, 500)
+        val offset = (safePage - 1) * safeSize
+        return StickerDirectoryRepository()
+            .searchPacks(
+                sort = StickerDirectorySort.CREATED_DESC,
+                limit = safeSize,
+                offset = offset
             )
-            var lastError: Exception = Exception("获取推荐表情包失败")
-            for (path in paths) {
-                try {
-                    val params = buildJsonObject {
-                        put("page", page)
-                        put("size", size)
-                    }
-                    val requestBody = json.encodeToString(params).toRequestBody("application/json".toMediaType())
-                    val httpRequest = Request.Builder()
-                        .url("$baseUrl$path")
-                        .post(requestBody)
-                        .header("token", token)
-                        .build()
-
-                    val parsed = client.newCall(httpRequest).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            lastError = Exception("HTTP error: ${response.code}")
-                            return@use null
-                        }
-                        val raw = response.body.string()
-                        if (raw.isBlank()) return@use null
-                        val root = json.parseToJsonElement(raw).jsonObject
-                        val code = root["code"]?.jsonPrimitive?.intOrNull ?: 0
-                        if (code != 1) {
-                            val msg = root["msg"]?.jsonPrimitive?.content.orEmpty()
-                            lastError = Exception(msg.ifBlank { "获取推荐表情包失败" })
-                            return@use null
-                        }
-                        val data = root["data"]
-                        val packArray: JsonArray = when (data) {
-                            is JsonArray -> data
-                            is JsonObject -> {
-                                (data["stickerPacks"] as? JsonArray)
-                                    ?: (data["list"] as? JsonArray)
-                                    ?: (data["packs"] as? JsonArray)
-                                    ?: JsonArray(emptyList())
-                            }
-                            else -> JsonArray(emptyList())
-                        }
-                        packArray.mapNotNull { el ->
-                            runCatching { json.decodeFromJsonElement<StickerPack>(el) }.getOrNull()
-                        }
-                    }
-                    if (parsed != null) {
-                        return@withContext Result.success(parsed)
-                    }
-                } catch (e: Exception) {
-                    lastError = e
-                }
-            }
-            Result.failure(lastError)
-        }
+            .map { result -> result.items.map { it.toStickerPack() } }
     }
 }
