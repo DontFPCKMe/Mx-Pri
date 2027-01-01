@@ -10,6 +10,10 @@ on:
         description: 'Release tag name (e.g. v1.0.4)'
         required: true
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -22,6 +26,12 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+
+      - name: Cache litehtml native source
+        uses: actions/cache@v4
+        with:
+          path: third_party/litehtml
+          key: litehtml-src-d4cbcba78e408bedc5f305459e37e5c2ceef0af3
 
       - name: Ensure litehtml native dependency
         run: |
@@ -48,10 +58,41 @@ jobs:
         with:
           packages: 'platform-tools'
 
+      - name: Cache Android NDK, CMake & SDK Platforms
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/29.0.14033849
+            ${{ env.ANDROID_HOME }}/cmake/3.31.6
+            ${{ env.ANDROID_HOME }}/platforms/android-37*
+            ${{ env.ANDROID_HOME }}/build-tools/36*
+            ${{ env.ANDROID_HOME }}/build-tools/37*
+            ${{ env.ANDROID_HOME }}/licenses
+          key: android-sdk-v2-ndk29.0.14033849-cmake3.31.6-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            android-sdk-v2-ndk29.0.14033849-cmake3.31.6-
+
       - name: Accept SDK licenses and install NDK & CMake
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "ndk;29.0.14033849" "cmake;3.31.6"
+          PACKAGES=()
+          if [ ! -d "${ANDROID_HOME}/ndk/29.0.14033849" ]; then
+            PACKAGES+=("ndk;29.0.14033849")
+          fi
+          if [ ! -d "${ANDROID_HOME}/cmake/3.31.6" ]; then
+            PACKAGES+=("cmake;3.31.6")
+          fi
+          if [ ${#PACKAGES[@]} -gt 0 ]; then
+            sdkmanager "${PACKAGES[@]}"
+          fi
+
+      - name: Cache CMake native build (.cxx)
+        uses: actions/cache@v4
+        with:
+          path: app/.cxx
+          key: cxx-v1-${{ runner.os }}-d4cbcba7-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts') }}
+          restore-keys: |
+            cxx-v1-${{ runner.os }}-d4cbcba7-
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -97,7 +138,7 @@ jobs:
 
       - name: Build and Sign APK
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
           USE_FALLBACK: ${{ steps.signing.outputs.use_fallback }}
           KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -114,7 +155,9 @@ jobs:
           fi
 
           ./gradlew assembleRelease \
-            --no-daemon \
+            --build-cache \
+            --parallel \
+            -Dorg.gradle.jvmargs="-Xmx6144m -Xms2048m -XX:+UseG1GC -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=384m -Dfile.encoding=UTF-8" \
             -Pandroid.injected.signing.store.file="$(pwd)/keystore.jks" \
             -Pandroid.injected.signing.store.password="${STORE_PASS}" \
             -Pandroid.injected.signing.key.alias="${KEY_ALIAS_VAL}" \
