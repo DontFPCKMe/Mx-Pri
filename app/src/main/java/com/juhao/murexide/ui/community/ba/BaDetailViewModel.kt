@@ -166,6 +166,29 @@ class BaDetailViewModel(
         }
     }
 
+    fun cancelRelateGroup(groupId: String, onResult: (Boolean, String?) -> Unit) {
+        val repo = repository ?: return
+        val cleanGroupId = groupId.trim()
+        if (cleanGroupId.isBlank()) {
+            onResult(false, "请输入要取消关联的群 ID")
+            return
+        }
+        if (_uiState.value.isUnlinkingGroup) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUnlinkingGroup = true, error = null) }
+            repo.cancelRelateGroup(baId, cleanGroupId)
+                .onSuccess {
+                    _uiState.update { it.copy(isUnlinkingGroup = false) }
+                    loadInfo()
+                    onResult(true, null)
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(isUnlinkingGroup = false, error = e.message) }
+                    onResult(false, e.message ?: "取消关联群聊失败")
+                }
+        }
+    }
+
     fun loadFollowers(reset: Boolean, keyword: String = "") {
         val repo = repository ?: return
         val state = _uiState.value
@@ -342,6 +365,7 @@ data class BaDetailUiState(
     val isSavingEdit: Boolean = false,
     val isSavingSettings: Boolean = false,
     val isDeleting: Boolean = false,
+    val isUnlinkingGroup: Boolean = false,
     val followers: List<FollowerItem> = emptyList(),
     val followerTotal: Int = 0,
     val followerPage: Int = 0,

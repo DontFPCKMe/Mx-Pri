@@ -39,9 +39,25 @@ fun AccountControl(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showGetTokenDialog by remember { mutableStateOf(false) }
     var showOnlineDevicesDialog by remember { mutableStateOf(false) }
+    var showTeenageDialog by remember { mutableStateOf(false) }
+    var showCloudNoticeDialog by remember { mutableStateOf(false) }
+    var showGroupBlocksDialog by remember { mutableStateOf(false) }
+    var showOAuthInputDialog by remember { mutableStateOf(false) }
 
     if (showOnlineDevicesDialog) {
         OnlineDevicesDialog(onDismiss = { showOnlineDevicesDialog = false })
+    }
+    if (showTeenageDialog) {
+        TeenageModeDialog(onDismiss = { showTeenageDialog = false })
+    }
+    if (showCloudNoticeDialog) {
+        CloudNoticeConfigDialog(onDismiss = { showCloudNoticeDialog = false })
+    }
+    if (showGroupBlocksDialog) {
+        GroupMessageBlocksDialog(onDismiss = { showGroupBlocksDialog = false })
+    }
+    if (showOAuthInputDialog) {
+        OAuthLinkInputDialog(onDismiss = { showOAuthInputDialog = false })
     }
     var securityAction by remember { mutableStateOf<AccountSecurityAction?>(null) }
 
@@ -141,7 +157,18 @@ fun AccountControl(
         add("header_account")
         add("account_switch")
         addAll(securityActions.map { it.id })
-        addAll(listOf("account_devices", "account_token", "account_logout"))
+        addAll(
+            listOf(
+                "account_devices",
+                "account_api_keys",
+                "account_oauth",
+                "account_teenage",
+                "account_cloud_notice",
+                "account_group_blocks",
+                "account_token",
+                "account_logout"
+            )
+        )
     }
     val listState = rememberLazyListState()
     LaunchedEffect(highlightId, allIds) {
@@ -234,6 +261,66 @@ fun AccountControl(
                 id = "account_devices",
                 highlightId = highlightId,
                 onClick = { showOnlineDevicesDialog = true }
+            )
+        }
+        item(key = "account_api_keys") {
+            SettingsItem(
+                icon = AppIcons.Key,
+                title = "个人 API 密钥",
+                subtitle = "创建与撤销个人 API Key",
+                isTop = false,
+                isBottom = false,
+                id = "account_api_keys",
+                highlightId = highlightId,
+                onClick = { ApiKeysActivity.start(context) }
+            )
+        }
+        item(key = "account_oauth") {
+            SettingsItem(
+                icon = AppIcons.Verified,
+                title = "第三方 OAuth2 授权",
+                subtitle = "粘贴授权链接或 request_id 确认登录",
+                isTop = false,
+                isBottom = false,
+                id = "account_oauth",
+                highlightId = highlightId,
+                onClick = { showOAuthInputDialog = true }
+            )
+        }
+        item(key = "account_teenage") {
+            SettingsItem(
+                icon = AppIcons.Shield,
+                title = "青少年模式",
+                subtitle = "设置或验证 4 位监护密码",
+                isTop = false,
+                isBottom = false,
+                id = "account_teenage",
+                highlightId = highlightId,
+                onClick = { showTeenageDialog = true }
+            )
+        }
+        item(key = "account_cloud_notice") {
+            SettingsItem(
+                icon = AppIcons.NotificationsActive,
+                title = "云端消息通知配置",
+                subtitle = "同步私聊/群聊/机器人的提示音与震动开关",
+                isTop = false,
+                isBottom = false,
+                id = "account_cloud_notice",
+                highlightId = highlightId,
+                onClick = { showCloudNoticeDialog = true }
+            )
+        }
+        item(key = "account_group_blocks") {
+            SettingsItem(
+                icon = AppIcons.PersonRemove,
+                title = "群成员消息屏蔽名单",
+                subtitle = "查看并管理在群内已屏蔽消息的成员",
+                isTop = false,
+                isBottom = false,
+                id = "account_group_blocks",
+                highlightId = highlightId,
+                onClick = { showGroupBlocksDialog = true }
             )
         }
         item {

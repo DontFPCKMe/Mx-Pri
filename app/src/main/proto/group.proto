@@ -84,8 +84,11 @@ message info {
         string my_group_nickname = 28; // 我的群昵称
         string group_code = 29; // 群口令
         uint64 hide_group_members = 30; // 隐藏群成员（开启时为1）
+        int64 block_friends = 31; // 禁止群成员互加好友（开启时为1）
         int64 auto_delete_message = 32; // 群聊消息自动销毁时间
         uint64 deny_members_upload_to_group_disk = 33; // 禁止群成员上传文件到群云盘（开启时为1）
+        string ban_reason = 34; // 群封禁原因
+        bool is_joined = 35; // 当前用户是否已加入该群
 
         // 已使用标签信息
         message Tag {
@@ -112,6 +115,7 @@ message list_member_send {
 message list_member {
     Status status = 1;
     repeated User user = 2;
+    int64 total = 3;
 }
 
 // 编辑群聊信息
@@ -126,6 +130,7 @@ message edit_group_send {
     int64 category_id = 9; // 分类ID
     int32 private = 10; // 是否私有,1为私有，0为关闭
     uint64 hide_group_members = 11; // 是否隐藏群成员,1为隐藏
+    int64 block_friends = 12; // 禁止群成员互加好友,1为禁止
 }
 
 message edit_group {

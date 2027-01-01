@@ -446,7 +446,10 @@ fun BotMenuManageSheet(
     menus: List<BotMenuItem>,
     isLoading: Boolean,
     isSubmitting: Boolean,
+    sortDirty: Boolean = false,
     onDismiss: () -> Unit,
+    onMoveMenu: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    onSaveSort: () -> Unit = {},
     onSaveMenu: (
         editingId: Long?,
         name: String,
@@ -488,6 +491,17 @@ fun BotMenuManageSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (sortDirty) {
+                    FilledTonalButton(
+                        onClick = onSaveSort,
+                        enabled = !isSubmitting,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag("save_bot_menu_sort_button")
+                    ) {
+                        Text("保存排序")
+                    }
                 }
                 Button(
                     onClick = {
@@ -539,7 +553,7 @@ fun BotMenuManageSheet(
                         itemsIndexed(
                             items = menus,
                             key = { _, item -> if (item.id != 0L) item.id else item.name.hashCode() }
-                        ) { _, item ->
+                        ) { index, item ->
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -595,6 +609,26 @@ fun BotMenuManageSheet(
                                         }
                                     }
 
+                                    IconButton(
+                                        onClick = { onMoveMenu(index, index - 1) },
+                                        enabled = index > 0 && !isSubmitting
+                                    ) {
+                                        Icon(
+                                            AppIcons.KeyboardArrowUp,
+                                            contentDescription = "上移菜单",
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveMenu(index, index + 1) },
+                                        enabled = index < menus.lastIndex && !isSubmitting
+                                    ) {
+                                        Icon(
+                                            AppIcons.KeyboardArrowDown,
+                                            contentDescription = "下移菜单",
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = {
                                             editingTarget = item

@@ -47,6 +47,7 @@ import androidx.lifecycle.lifecycleScope
 import com.juhao.murexide.data.LiveUserProfile
 import com.juhao.murexide.datastore.AccountStorage
 import com.juhao.murexide.network.NetworkClient
+import com.juhao.murexide.network.WebSocketManager
 import com.juhao.murexide.repository.LiveRepository
 import com.juhao.murexide.ui.theme.MurexideTheme
 import com.juhao.murexide.ui.theme.UiState
@@ -191,6 +192,7 @@ class LiveRoomActivity : ComponentActivity() {
         )
         val webView = createRoomWebView()
         roomWebView = webView
+        observeLiveWsSignals()
         LiveScreenCaptureBus.listener = { payload ->
             runOnUiThread {
                 if (!leaving && !isFinishing && !isDestroyed) {
@@ -545,6 +547,8 @@ class LiveRoomActivity : ComponentActivity() {
             options.add("关闭语音频道")
             actions.add { confirmCloseRoom() }
         }
+        options.add("邀请成员加入")
+        actions.add { showInviteMembersDialog() }
         options.add("推流信息")
         actions.add { fetchStreamInfo() }
         activeDialog.value = LiveRoomDialogState.Options(
@@ -553,6 +557,66 @@ class LiveRoomActivity : ComponentActivity() {
                 LiveRoomDialogOption(label) { actions.getOrNull(index)?.invoke() }
             }
         )
+    }
+
+    private fun showInviteMembersDialog() {
+        activeDialog.value = LiveRoomDialogState.Input(
+            title = "邀请成员加入",
+            initialValue = "",
+            hint = "成员 ID（多个用逗号或空格分隔，最多 5 人）",
+            confirmLabel = "邀请",
+            onConfirm = { raw ->
+                val ids = raw.split(',', '，', ' ', '#', '\n')
+                    .map(String::trim)
+                    .filter(String::isNotBlank)
+                    .distinct()
+                    .take(5)
+                if (ids.isEmpty()) {
+                    Toast.makeText(this, "请输入至少一个成员 ID", Toast.LENGTH_SHORT).show()
+                    return@Input
+                }
+                viewModel.inviteMembers(
+                    token = roomConfig.userToken,
+                    roomId = roomConfig.roomId,
+                    userIds = ids
+                ) { success, err ->
+                    Toast.makeText(
+                        this@LiveRoomActivity,
+                        if (success) "已向 ${ids.size} 位成员发送通话邀请" else (err ?: "邀请成员失败"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+
+    private fun observeLiveWsSignals() {
+        lifecycleScope.launch {
+            WebSocketManager.getInstance().messageFlow.collect { event ->
+                if (event is WebSocketManager.WsEvent.LiveVideoUserHandle && !isFinishing && !isDestroyed) {
+                    val obj = runCatching { JSONObject(event.rawData) }.getOrNull()
+                    val eventRoomId = obj?.optString("roomId").orEmpty()
+                        .ifBlank { obj?.optString("room_id").orEmpty() }
+                    if (eventRoomId.isNotBlank() && roomConfig.roomId.isNotBlank() && eventRoomId != roomConfig.roomId) {
+                        return@collect
+                    }
+                    val userName = obj?.optString("nickname").orEmpty()
+                        .ifBlank { obj?.optString("userId").orEmpty() }
+                        .ifBlank { "对方" }
+                    val statusText = when (obj?.optString("action").orEmpty().ifBlank { obj?.optString("status").orEmpty() }.lowercase()) {
+                        "refuse", "reject" -> "$userName 拒接了通话"
+                        "busy" -> "$userName 正忙线"
+                        "cancel" -> "$userName 取消了呼叫"
+                        "failed", "timeout" -> "$userName 通话连接失败"
+                        "join", "accept" -> "$userName 已加入通话"
+                        else -> null
+                    }
+                    if (!statusText.isNullOrBlank()) {
+                        Toast.makeText(this@LiveRoomActivity, statusText, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
     }
 
     private fun showEditTitleDialog() {
@@ -814,6 +878,7 @@ class LiveRoomActivity : ComponentActivity() {
 
     private fun handleState(payload: String?) {
         val json = runCatching { JSONObject(payload ?: "{}") }.getOrNull() ?: return
+        val wasFailed = roomState.failed
         roomState = LiveRoomUiState(
             connected = json.optBoolean("connected"),
             connecting = json.optBoolean("connecting"),
@@ -837,6 +902,9 @@ class LiveRoomActivity : ComponentActivity() {
             error = json.optString("error"),
             audioBlocked = json.optBoolean("audioBlocked")
         )
+        if (!wasFailed && roomState.failed) {
+            viewModel.reportCallFailed(roomConfig.userToken, roomConfig.roomId)
+        }
     }
 
     private fun requestParticipantProfile(identity: String) {
@@ -916,7 +984,11 @@ class LiveRoomActivity : ComponentActivity() {
             "if (window.closeLiveRoom) window.closeLiveRoom();",
             null
         )
-        viewModel.leaveRoom(roomConfig.userToken, roomConfig.roomId) { finish() }
+        viewModel.leaveRoom(
+            token = roomConfig.userToken,
+            roomId = roomConfig.roomId,
+            wasConnected = roomState.connected
+        ) { finish() }
     }
 
     private inner class LiveJsBridge {

@@ -335,6 +335,22 @@ class ChatViewModel(
         }
     }
 
+    private fun applyBoardDismiss(event: WebSocketManager.WsEvent.BoardDismiss) {
+        _uiState.update { state ->
+            val updated = if (event.botId.isBlank()) {
+                emptyList()
+            } else {
+                state.boardPanel.boards.filterNot { it.botId == event.botId }
+            }
+            state.copy(
+                boardPanel = state.boardPanel.copy(
+                    boards = updated,
+                    isExpanded = if (updated.isEmpty()) false else state.boardPanel.isExpanded
+                )
+            )
+        }
+    }
+
     fun toggleBoard() {
         _uiState.update {
             it.copy(boardPanel = it.boardPanel.copy(isExpanded = !it.boardPanel.isExpanded))
@@ -466,6 +482,16 @@ class ChatViewModel(
                     is WebSocketManager.WsEvent.BoardUpdate -> {
                         if (event.chatId == chatId) {
                             applyBoardUpdate(event)
+                        }
+                    }
+                    is WebSocketManager.WsEvent.BoardDismiss -> {
+                        if (event.chatId == chatId) {
+                            applyBoardDismiss(event)
+                        }
+                    }
+                    is WebSocketManager.WsEvent.GroupBlocksChanged -> {
+                        if (chatType == 2) {
+                            loadMessages()
                         }
                     }
                     else -> {}

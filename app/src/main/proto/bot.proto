@@ -38,6 +38,8 @@ message bot_info {
         int64 do_not_disturb = 15; // 免打扰
         int64 top = 18; // 置顶
         int64 group_limit = 20; // 限制进群
+        int64 is_big_model = 21; // 是否为大模型机器人
+        string ban_reason = 22; // 封禁原因
     }
 }
 
@@ -89,4 +91,47 @@ message bot_stop {
     Status status = 1;
 }
 
+// 编辑机器人资料与进群权限 (POST /v1/bot/edit-bot)
+message bot_edit_send {
+    string bot_id = 2;
+    string nickname = 3;
+    string introduction = 4;
+    string avatar_url = 5;
+    int32 private = 6;              // 0-公开, 1-私有
+    int64 always_agree = 7;         // 自动进群: 0-关闭, 1-开启
+    int64 group_limit = 8;          // 限制进群: 0-关闭, 1-开启
+}
 
+message bot_edit {
+    Status status = 1;
+}
+
+// 机器人快捷菜单 (POST /v1/menu/list)
+message menu_item {
+    int64 id = 1;
+    string bot_id = 2;
+    string menu_id = 3;
+    string name = 4;
+    string param = 5;
+    int32 menu_type = 6;            // 1-普通按钮, 2-选中按钮, 3-下拉选择
+    int64 create_time = 7;
+    int64 sort = 8;
+    int64 hidden = 9;
+    int32 menu_action = 10;
+    string status = 99;
+}
+
+message menu_list_send {
+    Pagination pagination = 2;
+    string bot_id = 3;
+
+    message Pagination {
+        int32 size = 1;
+        int32 page = 2;
+    }
+}
+
+message menu_list {
+    Status status = 1;
+    repeated menu_item menus = 2;
+}

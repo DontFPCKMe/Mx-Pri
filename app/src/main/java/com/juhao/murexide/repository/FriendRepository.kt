@@ -438,19 +438,33 @@ class FriendRepository(
         name: String = "",
         avatarUrl: String = ""
     ): Result<Boolean> = withContext(Dispatchers.IO) {
-        val payload = json.encodeToString(
+        val primaryPayload = json.encodeToString(
             buildJsonObject {
-                put("userId", userId)
                 put("chatId", userId)
-                put("chatType", 1)
+                put("blackList", 1)
             }
         )
-        val remote = postBlacklistAction(
+        val primary = postBlacklistAction(
             token = token,
-            payload = payload,
-            paths = listOf("/v1/user/block-user", "/v1/friend/block-user"),
+            payload = primaryPayload,
+            paths = listOf("/v1/friend/set-black-list"),
             fallbackError = "拉黑用户失败"
         )
+        val remote = if (primary.isSuccess) primary else {
+            val legacyPayload = json.encodeToString(
+                buildJsonObject {
+                    put("userId", userId)
+                    put("chatId", userId)
+                    put("chatType", 1)
+                }
+            )
+            postBlacklistAction(
+                token = token,
+                payload = legacyPayload,
+                paths = listOf("/v1/user/block-user", "/v1/friend/block-user"),
+                fallbackError = "拉黑用户失败"
+            )
+        }
         if (remote.isFailure) return@withContext remote
 
         val accountId = blacklistAccountKey(token)
@@ -480,19 +494,33 @@ class FriendRepository(
 
     suspend fun unblockUser(token: String, userId: String): Result<Boolean> =
         withContext(Dispatchers.IO) {
-            val payload = json.encodeToString(
+            val primaryPayload = json.encodeToString(
                 buildJsonObject {
-                    put("userId", userId)
                     put("chatId", userId)
-                    put("chatType", 1)
+                    put("blackList", 0)
                 }
             )
-            val remote = postBlacklistAction(
+            val primary = postBlacklistAction(
                 token = token,
-                payload = payload,
-                paths = listOf("/v1/user/unblock-user", "/v1/friend/unblock-user"),
+                payload = primaryPayload,
+                paths = listOf("/v1/friend/set-black-list"),
                 fallbackError = "移出黑名单失败"
             )
+            val remote = if (primary.isSuccess) primary else {
+                val legacyPayload = json.encodeToString(
+                    buildJsonObject {
+                        put("userId", userId)
+                        put("chatId", userId)
+                        put("chatType", 1)
+                    }
+                )
+                postBlacklistAction(
+                    token = token,
+                    payload = legacyPayload,
+                    paths = listOf("/v1/user/unblock-user", "/v1/friend/unblock-user"),
+                    fallbackError = "移出黑名单失败"
+                )
+            }
             if (remote.isFailure) return@withContext remote
 
             val accountId = blacklistAccountKey(token)
@@ -501,6 +529,49 @@ class FriendRepository(
             LocalCache.putBlacklistedUsers(accountId, updated)
             Result.success(true)
         }
+
+    /** 1.6.46 分享好友/群聊/机器人名片给多个会话（POST /v1/friend/share，单次最多 10 个接收会话） */
+    suspend fun shareCard(
+        token: String,
+        chatId: String,
+        chatType: Int,
+        recipients: List<Pair<String, Int>>
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val validRecipients = recipients.filter { it.first.isNotBlank() }.take(10)
+        if (validRecipients.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("请至少选择一个接收会话"))
+        }
+        try {
+            val receiveArray = JsonArray(validRecipients.map { (targetId, targetType) ->
+                buildJsonObject {
+                    put("chatId", targetId)
+                    put("chatType", targetType)
+                }
+            })
+            val payload = json.encodeToString(
+                buildJsonObject {
+                    put("chatId", chatId)
+                    put("chatType", chatType)
+                    put("receive", receiveArray)
+                }
+            )
+            val request = Request.Builder()
+                .url("$baseUrl/v1/friend/share")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("token", token)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                }
+                val result = json.decodeFromString<DeleteFriendResponse>(response.body.string())
+                if (result.code == 1) Result.success(true)
+                else Result.failure(Exception(result.msg.ifBlank { "分享名片失败" }))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     suspend fun getBlacklist(
         token: String,

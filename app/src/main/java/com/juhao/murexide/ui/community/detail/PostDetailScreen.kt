@@ -94,6 +94,7 @@ fun PostDetailScreen(
     var showRewardPostDialog by remember { mutableStateOf(false) }
     var rewardCommentTarget by remember { mutableStateOf<CommentItem?>(null) }
     var deleteCommentTarget by remember { mutableStateOf<CommentItem?>(null) }
+    var showMovePostDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.commentError) {
         uiState.commentError?.let {
@@ -297,6 +298,105 @@ fun PostDetailScreen(
         )
     }
 
+    if (showMovePostDialog) {
+        var targetBaIdText by remember { mutableStateOf("") }
+        val currentBaId = uiState.ba?.id ?: uiState.post?.baId ?: 0
+        val candidateBas = remember(uiState.availableMoveBas, currentBaId) {
+            uiState.availableMoveBas.filter { it.id != currentBaId }
+        }
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isMovingPost) showMovePostDialog = false },
+            title = { Text("移动文章到其他分区") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (uiState.isLoadingMoveBas) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppLoadingIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("加载我创建的分区…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (candidateBas.isNotEmpty()) {
+                        Text(
+                            "快捷选择我的分区",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(candidateBas, key = { it.id }) { ba ->
+                                val selected = targetBaIdText.trim() == ba.id.toString()
+                                Surface(
+                                    onClick = { targetBaIdText = ba.id.toString() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Avatar(url = ba.avatar, size = 32.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ba.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("分区 ID: ${ba.id}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (selected) {
+                                            Icon(AppIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = targetBaIdText,
+                        onValueChange = { value -> targetBaIdText = value.filter { it.isDigit() } },
+                        label = { Text("目标分区 ID") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        enabled = !uiState.isMovingPost,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !uiState.isMovingPost && (targetBaIdText.toIntOrNull() ?: 0) > 0,
+                    onClick = {
+                        val targetId = targetBaIdText.toIntOrNull() ?: return@TextButton
+                        viewModel.movePost(targetId) { success, error ->
+                            if (success) {
+                                showMovePostDialog = false
+                                Toast.makeText(context, "文章已移动", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, error ?: "移动失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (uiState.isMovingPost) "移动中…" else "确认移动")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !uiState.isMovingPost,
+                    onClick = { showMovePostDialog = false }
+                ) { Text("取消") }
+            }
+        )
+    }
+
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -407,6 +507,17 @@ fun PostDetailScreen(
                                     },
                                     leadingIcon = {
                                         Icon(AppIcons.PushPin, contentDescription = null)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("移动文章到其他分区") },
+                                    onClick = {
+                                        showMenu = false
+                                        viewModel.loadAvailableMoveBas()
+                                        showMovePostDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(AppIcons.ArrowForward, contentDescription = null)
                                     }
                                 )
                             }

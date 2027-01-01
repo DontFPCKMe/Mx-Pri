@@ -23,6 +23,7 @@ import androidx.compose.foundation.clickable
 import com.juhao.murexide.repository.UserInfo
 import com.juhao.murexide.ui.components.*
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
+import com.juhao.murexide.ui.settings.ApiKeysActivity
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -137,7 +138,26 @@ fun MineScreen(
                     onInviteCodeClick = viewModel::openInviteCodeEditor,
                     onCoinRecordsClick = viewModel::openCoinRecords,
                     onMedalsClick = viewModel::openMedalSheet,
-                    onBlacklistClick = viewModel::openBlacklistSheet
+                    onBlacklistClick = viewModel::openBlacklistSheet,
+                    onTokenCenterClick = { initialTab ->
+                        TokenCenterActivity.start(
+                            context = context,
+                            token = token,
+                            tokenCount = state.userInfo.tokenCount,
+                            isVip = state.userInfo.isVip,
+                            initialTab = initialTab
+                        )
+                    },
+                    onInviteBetaClick = {
+                        InviteBetaActivity.start(
+                            context = context,
+                            token = token,
+                            myInviteCode = state.userInfo.invitationCode
+                        )
+                    },
+                    onApiKeysClick = {
+                        ApiKeysActivity.start(context = context, token = token)
+                    }
                 )
 
                 if (state.isUploadingAvatar) {
@@ -256,7 +276,10 @@ private fun MineContent(
     onInviteCodeClick: () -> Unit,
     onCoinRecordsClick: () -> Unit,
     onMedalsClick: () -> Unit,
-    onBlacklistClick: () -> Unit
+    onBlacklistClick: () -> Unit,
+    onTokenCenterClick: (Int) -> Unit,
+    onInviteBetaClick: () -> Unit,
+    onApiKeysClick: () -> Unit
 ) {
     var isPhoneVisible by remember { mutableStateOf(false) }
     var isEmailVisible by remember { mutableStateOf(false) }
@@ -284,7 +307,9 @@ private fun MineContent(
             introduction = introduction,
             onEditProfileClick = onEditProfileClick,
             onAvatarEditClick = onAvatarEditClick,
+            onVipClick = { onTokenCenterClick(1) },
             onCoinClick = onCoinRecordsClick,
+            onTokenClick = { onTokenCenterClick(0) },
             modifier = Modifier.padding(horizontal = 16.dp)
         )
 
@@ -327,13 +352,40 @@ private fun MineContent(
 
         SettingsGroupHeader("资产与隐私")
         InfoItem(
+            icon = AppIcons.SmartToy,
+            title = "AI Token 与 VIP 中心",
+            value = "查看算力余额、VIP 权益与金币兑换订单",
+            endIcon = AppIcons.ChevronRight,
+            isTop = true,
+            isBottom = false,
+            onClick = { onTokenCenterClick(0) }
+        )
+        InfoItem(
             icon = AppIcons.MonetizationOn,
             title = "金币收支记录",
             value = "查看近期金币流水明细",
             endIcon = AppIcons.ChevronRight,
-            isTop = true,
+            isTop = false,
             isBottom = false,
             onClick = onCoinRecordsClick
+        )
+        InfoItem(
+            icon = AppIcons.CardGiftcard,
+            title = "邀请与内测计划",
+            value = "查看公测进度、排行榜与提交内测申请",
+            endIcon = AppIcons.ChevronRight,
+            isTop = false,
+            isBottom = false,
+            onClick = onInviteBetaClick
+        )
+        InfoItem(
+            icon = AppIcons.Key,
+            title = "个人 API 密钥",
+            value = "创建、查看与撤销个人 API Key",
+            endIcon = AppIcons.ChevronRight,
+            isTop = false,
+            isBottom = false,
+            onClick = onApiKeysClick
         )
         InfoItem(
             icon = AppIcons.WorkspacePremium,
@@ -453,7 +505,9 @@ private fun ProfileCard(
     introduction: String,
     onEditProfileClick: () -> Unit,
     onAvatarEditClick: () -> Unit,
+    onVipClick: () -> Unit = {},
     onCoinClick: () -> Unit = {},
+    onTokenClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val formattedCoin = remember(userInfo.coin) {
@@ -461,6 +515,12 @@ private fun ProfileCard(
             minimumFractionDigits = 0
             maximumFractionDigits = 2
         }.format(userInfo.coin)
+    }
+    val formattedToken = remember(userInfo.tokenCount) {
+        NumberFormat.getNumberInstance().apply {
+            minimumFractionDigits = 0
+            maximumFractionDigits = 2
+        }.format(userInfo.tokenCount)
     }
 
     Surface(
@@ -546,12 +606,13 @@ private fun ProfileCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ProfileStat(
                     icon = AppIcons.Verified,
                     label = "用户等级",
-                    value = if (userInfo.isVip) "会员" else "普通用户",
+                    value = if (userInfo.isVip) "会员" else "普通",
+                    onClick = onVipClick,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -560,6 +621,14 @@ private fun ProfileCard(
                     label = "金币",
                     value = formattedCoin,
                     onClick = onCoinClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                ProfileStat(
+                    icon = AppIcons.SmartToy,
+                    label = "Token",
+                    value = formattedToken,
+                    onClick = onTokenClick,
                     modifier = Modifier.weight(1f)
                 )
             }

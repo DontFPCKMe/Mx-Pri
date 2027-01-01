@@ -7,6 +7,8 @@ import com.juhao.murexide.data.InstructionItem
 import com.juhao.murexide.data.InstructionWebListResponse
 import com.juhao.murexide.data.toInstructionItem
 import com.juhao.murexide.network.NetworkClient
+import com.juhao.murexide.proto.bot.menu_list
+import com.juhao.murexide.proto.bot.menu_list_send
 import com.juhao.murexide.proto.button_report
 import com.juhao.murexide.proto.button_report_send
 import com.juhao.murexide.proto.group.bot_list
@@ -252,22 +254,49 @@ class InstructionRepository {
         )
     }
 
+    /** 批量调整机器人指令排序（1.6.46: POST /v1/instruction/sort-change，传 [{"id":..., "sort":...}] 数组） */
     suspend fun sortInstructions(
         token: String,
         botId: String,
         orderedIds: List<Long>
-    ): Result<Unit> = postJson(token, "/v1/instruction/sort", buildJsonObject {
-        put("botId", botId)
-        put("ids", buildJsonArray { orderedIds.forEach { add(it) } })
-        put("sortIds", buildJsonArray { orderedIds.forEach { add(it) } })
-    }).map { }
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val sortArray = buildJsonArray {
+            orderedIds.forEachIndexed { index, id ->
+                add(buildJsonObject {
+                    put("id", id)
+                    put("sort", index + 1)
+                })
+            }
+        }
+        val primary = runCatching {
+            val request = Request.Builder()
+                .url("$baseUrl/v1/instruction/sort-change")
+                .post(json.encodeToString(JsonArray.serializer(), sortArray).toRequestBody(jsonMediaType))
+                .header("token", token)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw Exception("HTTP error: ${response.code}")
+                val root = json.parseToJsonElement(response.body.string()).jsonObject
+                val code = root["code"].asInt()
+                if (code == 1) Unit
+                else throw Exception(root["msg"].asString().ifBlank { "保存排序失败" })
+            }
+        }
+        if (primary.isSuccess) return@withContext primary
 
-    // ---------- 机器人快捷菜单查询、触发与增删改 (/v1/menu/*) ----------
+        postJson(token, "/v1/instruction/sort", buildJsonObject {
+            put("botId", botId)
+            put("ids", buildJsonArray { orderedIds.forEach { add(it) } })
+            put("sortIds", buildJsonArray { orderedIds.forEach { add(it) } })
+        }).fold(onSuccess = { Result.success(Unit) }, onFailure = { primary })
+    }
+
+    // ---------- 机器人快捷菜单查询、触发与增删改排 (/v1/menu/*) ----------
 
     suspend fun getBotMenus(
         token: String,
         botId: String
-    ): Result<List<BotMenuItem>> {
+    ): Result<List<BotMenuItem>> = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("botId", botId)
             put("id", botId)
@@ -281,7 +310,8 @@ class InstructionRepository {
                 )
             }
         )
-        return responseResult.map { root ->
+        if (responseResult.isSuccess) {
+            val root = responseResult.getOrThrow()
             val dataElement = root["data"]
             val array: JsonArray = when (dataElement) {
                 is JsonArray -> dataElement
@@ -293,11 +323,47 @@ class InstructionRepository {
                 }
                 else -> JsonArray(emptyList())
             }
-            array.mapNotNull { el ->
+            val parsed = array.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
                 obj.toBotMenuItem(fallbackBotId = botId)
             }
+            return@withContext Result.success(parsed)
         }
+
+        // 1.6.46 Protobuf 协议回退 (MenuListRequest -> MenuListResponse)
+        runCatching {
+            val protoBody = menu_list_send(
+                pagination = menu_list_send.Pagination(size = 100, page = 1),
+                bot_id = botId
+            ).encode().toRequestBody("application/x-protobuf".toMediaType())
+            val req = Request.Builder()
+                .url("$baseUrl/v1/menu/list")
+                .post(protoBody)
+                .header("token", token)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw Exception("HTTP error: ${resp.code}")
+                val decoded = menu_list.ADAPTER.decode(resp.body.bytes())
+                if (decoded.status?.code != 1) {
+                    throw Exception(decoded.status?.msg?.ifBlank { "获取快捷菜单失败" } ?: "获取快捷菜单失败")
+                }
+                decoded.menus.sortedBy { it.sort }.map { m ->
+                    BotMenuItem(
+                        id = m.id,
+                        botId = m.bot_id.ifBlank { botId },
+                        name = m.name,
+                        content = m.param_,
+                        menuType = m.menu_type.takeIf { t -> t in 1..3 } ?: BotMenuItem.TYPE_NORMAL,
+                        menuAction = m.menu_action.takeIf { a -> a > 0 } ?: BotMenuItem.ACTION_REPORT,
+                        select = m.status,
+                        createTime = m.create_time
+                    )
+                }
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { responseResult.map { emptyList() } }
+        )
     }
 
     suspend fun createBotMenu(
@@ -311,9 +377,11 @@ class InstructionRepository {
         val body = buildJsonObject {
             put("botId", botId)
             put("name", name)
+            put("param", content)
             put("content", content)
-            put("menuType", menuType)
             put("type", menuType)
+            put("menuType", menuType)
+            put("action", menuAction)
             put("menuAction", menuAction)
             put("actionType", menuAction)
         }
@@ -338,9 +406,11 @@ class InstructionRepository {
         put("menuId", id)
         put("botId", botId)
         put("name", name)
+        put("param", content)
         put("content", content)
-        put("menuType", menuType)
         put("type", menuType)
+        put("menuType", menuType)
+        put("action", menuAction)
         put("menuAction", menuAction)
         put("actionType", menuAction)
     }).map { }
@@ -363,7 +433,40 @@ class InstructionRepository {
         )
     }
 
-    /** 触发快捷菜单点击或切换事件上报 */
+    /** 批量调整快捷菜单排序（1.6.46: POST /v1/menu/sort-change） */
+    suspend fun sortBotMenus(
+        token: String,
+        orderedIds: List<Long>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val sortArray = buildJsonArray {
+            orderedIds.forEachIndexed { index, id ->
+                add(buildJsonObject {
+                    put("id", id)
+                    put("sort", index + 1)
+                })
+            }
+        }
+        try {
+            val request = Request.Builder()
+                .url("$baseUrl/v1/menu/sort-change")
+                .post(json.encodeToString(JsonArray.serializer(), sortArray).toRequestBody(jsonMediaType))
+                .header("token", token)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                }
+                val root = json.parseToJsonElement(response.body.string()).jsonObject
+                val code = root["code"].asInt()
+                if (code == 1) Result.success(Unit)
+                else Result.failure(Exception(root["msg"].asString().ifBlank { "保存菜单排序失败" }))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** 触发快捷菜单点击或切换事件上报（优先 1.6.46 /v1/menu/event） */
     suspend fun reportBotMenuAction(
         token: String,
         chatId: String,
@@ -382,6 +485,9 @@ class InstructionRepository {
             put("value", value)
             put("select", value)
         }
+        val eventRes = postJson(token, "/v1/menu/event", jsonBody)
+        if (eventRes.isSuccess) return@withContext Result.success(Unit)
+
         val reportRes = postJson(token, "/v1/menu/report", jsonBody)
         if (reportRes.isSuccess) return@withContext Result.success(Unit)
 
@@ -405,13 +511,13 @@ class InstructionRepository {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    return@use reportRes.map { }
+                    return@use eventRes.map { }
                 }
                 val decoded = button_report.ADAPTER.decode(resp.body.bytes())
-                if (decoded.status?.code == 1) Result.success(Unit) else reportRes.map { }
+                if (decoded.status?.code == 1) Result.success(Unit) else eventRes.map { }
             }
         } catch (_: Exception) {
-            reportRes.map { }
+            eventRes.map { }
         }
     }
 }
@@ -434,15 +540,19 @@ private fun JsonObject.toBotMenuItem(fallbackBotId: String): BotMenuItem? {
     val name = this["name"].asString()
     if (id == 0L && name.isBlank()) return null
     val rawType = this["menuType"].asInt().takeIf { it > 0 } ?: this["type"].asInt()
-    val rawAction = this["menuAction"].asInt().takeIf { it > 0 } ?: this["actionType"].asInt()
+    val rawAction = this["menuAction"].asInt().takeIf { it > 0 }
+        ?: this["action"].asInt().takeIf { it > 0 }
+        ?: this["actionType"].asInt()
     return BotMenuItem(
         id = id,
         botId = this["botId"].asString().ifBlank { fallbackBotId },
         name = name,
-        content = this["content"].asString().ifBlank { this["value"].asString() },
+        content = this["param"].asString()
+            .ifBlank { this["content"].asString() }
+            .ifBlank { this["value"].asString() },
         menuType = rawType.takeIf { it in 1..3 } ?: BotMenuItem.TYPE_NORMAL,
         menuAction = rawAction.takeIf { it > 0 } ?: BotMenuItem.ACTION_REPORT,
-        select = this["select"].asString(),
+        select = this["select"].asString().ifBlank { this["status"].asString() },
         createTime = this["createTime"].asLong()
     )
 }

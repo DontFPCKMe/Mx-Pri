@@ -82,6 +82,8 @@ message WsMsg {
         string call_status_text = 32; // 语音通话状态文字
         int64 width = 33; // 图片的宽度
         int64 height = 34; // 图片的高度
+        string menu = 35; // 快捷菜单信息
+        string llm_params = 36; // 大模型参数
         string tip = 37; // 提示信息
     }
 }

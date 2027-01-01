@@ -101,6 +101,27 @@ class WebSocketManager private constructor() {
             val contentType: Int,
             val lastUpdateTime: Long
         ) : WsEvent()
+        data class BoardDismiss(
+            val chatId: String,
+            val chatType: Int,
+            val botId: String
+        ) : WsEvent()
+        object GroupBlocksChanged : WsEvent()
+        data class BlockedMessage(
+            val chatId: String,
+            val msgId: String,
+            val tip: String
+        ) : WsEvent()
+        data class LiveVideoUserHandle(
+            val rawData: String
+        ) : WsEvent()
+        data class FileSendSignal(
+            val sendUserId: String,
+            val userId: String,
+            val sendType: String,
+            val dataJson: String,
+            val sendDeviceId: String
+        ) : WsEvent()
         object Connected : WsEvent()
         object Disconnected : WsEvent()
     }
@@ -336,6 +357,21 @@ class WebSocketManager private constructor() {
         Log.d(TAG, "Heartbeat sent")
     }
 
+    /** 发送正在输入 / 草稿同步事件 (1.6.46 cmd: inputInfo) */
+    fun sendInputInfo(chatId: String, input: String) {
+        if (!isConnected || chatId.isBlank()) return
+        val json = JSONObject().apply {
+            put("seq", UUID.randomUUID().toString())
+            put("cmd", "inputInfo")
+            put("data", JSONObject().apply {
+                put("chatId", chatId)
+                put("input", input)
+                put("deviceId", currentDeviceId.orEmpty())
+            })
+        }
+        webSocket?.send(json.toString())
+    }
+
     private fun stopHeartbeat() {
         heartbeatJob?.cancel()
         heartbeatJob = null
@@ -344,14 +380,49 @@ class WebSocketManager private constructor() {
     private fun handleTextMessage(text: String) {
         try {
             val json = JSONObject(text)
-            when (val cmd = json.optString("cmd", "")) {
+            val cmd = json.optString("cmd", "")
+                .ifBlank { json.optJSONObject("header")?.optString("cmd", "").orEmpty() }
+            val dataObj = json.optJSONObject("data")
+            when (cmd) {
                 "heartbeat_ack" -> {
                     Log.d(TAG, "Heartbeat ACK received")
                     lastHeartbeatAckTime = System.currentTimeMillis()
                 }
-                "invite_apply" -> {
-                    Log.d(TAG, "Invitation update received (Text)")
+                "login_ack", "login_success", "login_result" -> {
+                    Log.d(TAG, "WebSocket login acknowledged ($cmd)")
+                    lastHeartbeatAckTime = System.currentTimeMillis()
+                }
+                "invite_apply", "agree_invite_apply", "complete_apply" -> {
+                    Log.d(TAG, "Invitation update received (Text: $cmd)")
                     _invitationFlow.tryEmit(Unit)
+                }
+                "group_blocks_changed" -> {
+                    Log.d(TAG, "Group blocks changed received (Text)")
+                    publishEvent(WsEvent.GroupBlocksChanged)
+                }
+                "blocked_message" -> {
+                    publishEvent(
+                        WsEvent.BlockedMessage(
+                            chatId = dataObj?.optString("chatId", "").orEmpty(),
+                            msgId = dataObj?.optString("msgId", "").orEmpty(),
+                            tip = dataObj?.optString("tip", "").orEmpty()
+                        )
+                    )
+                }
+                "live_video_user_handle" -> {
+                    publishEvent(WsEvent.LiveVideoUserHandle(dataObj?.toString() ?: text))
+                }
+                "bot_board_message_dismiss" -> {
+                    val board = dataObj?.optJSONObject("board") ?: dataObj
+                    publishEvent(
+                        WsEvent.BoardDismiss(
+                            chatId = board?.optString("chatId", "").orEmpty()
+                                .ifBlank { board?.optString("chat_id", "").orEmpty() },
+                            chatType = board?.optInt("chatType", board.optInt("chat_type", 0)) ?: 0,
+                            botId = board?.optString("botId", "").orEmpty()
+                                .ifBlank { board?.optString("bot_id", "").orEmpty() }
+                        )
+                    )
                 }
                 else -> {
                     Log.d(TAG, "Unknown command: $cmd")
@@ -421,11 +492,26 @@ class WebSocketManager private constructor() {
                 }
                 "file_send_message" -> {
                     val fileMsg = file_send_message.ADAPTER.decode(data)
-                    Log.d(TAG, "File send message: ${fileMsg.data_?.sender?.send_type}")
+                    fileMsg.data_?.sender?.let { s ->
+                        Log.d(TAG, "File send message: ${s.send_type}")
+                        publishEvent(
+                            WsEvent.FileSendSignal(
+                                sendUserId = s.send_user_id,
+                                userId = s.user_id,
+                                sendType = s.send_type,
+                                dataJson = s.data_,
+                                sendDeviceId = s.send_deviceId
+                            )
+                        )
+                    }
                 }
-                "invite_apply" -> {
-                    Log.d(TAG, "Invitation update received (Binary)")
+                "invite_apply", "agree_invite_apply", "complete_apply" -> {
+                    Log.d(TAG, "Invitation update received (Binary: $cmd)")
                     _invitationFlow.tryEmit(Unit)
+                }
+                "login_ack", "login_success", "login_result" -> {
+                    Log.d(TAG, "WebSocket login acknowledged (Binary: $cmd)")
+                    lastHeartbeatAckTime = System.currentTimeMillis()
                 }
                 "bot_board_message" -> {
                     val boardMsg = bot_board_message.ADAPTER.decode(data)
@@ -443,6 +529,37 @@ class WebSocketManager private constructor() {
                             )
                         )
                     }
+                }
+                "bot_board_message_dismiss" -> {
+                    val boardMsg = bot_board_message.ADAPTER.decode(data)
+                    boardMsg.data_?.board?.let { b ->
+                        Log.d(TAG, "Bot board dismissed: botId=${b.bot_id}, chatId=${b.chat_id}")
+                        publishEvent(
+                            WsEvent.BoardDismiss(
+                                chatId = b.chat_id,
+                                chatType = b.chat_type,
+                                botId = b.bot_id
+                            )
+                        )
+                    }
+                }
+                "group_blocks_changed" -> {
+                    Log.d(TAG, "Group blocks changed received (Binary)")
+                    publishEvent(WsEvent.GroupBlocksChanged)
+                }
+                "blocked_message" -> {
+                    val pushMsg = runCatching { push_message.ADAPTER.decode(data).data_?.msg }.getOrNull()
+                    publishEvent(
+                        WsEvent.BlockedMessage(
+                            chatId = pushMsg?.chat_id.orEmpty(),
+                            msgId = pushMsg?.msg_id.orEmpty(),
+                            tip = pushMsg?.content?.tip.orEmpty().ifBlank { pushMsg?.content?.text.orEmpty() }
+                        )
+                    )
+                }
+                "live_video_user_handle" -> {
+                    Log.d(TAG, "Live video user handle received (Binary)")
+                    publishEvent(WsEvent.LiveVideoUserHandle(data.decodeToString()))
                 }
                 else -> {
                     Log.w(TAG, "Unknown binary command: $cmd")

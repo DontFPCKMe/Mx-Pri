@@ -73,6 +73,7 @@ private fun dialogIcon(title: String): ImageVector = when (title) {
     "声音" -> AppIcons.GraphicEq
     "房间设置" -> AppIcons.Settings
     "修改房间标题" -> AppIcons.Edit
+    "邀请成员加入" -> AppIcons.PersonAdd
     "关闭语音频道" -> AppIcons.CallEnd
     "推流信息" -> AppIcons.Info
     else -> AppIcons.Info
@@ -92,6 +93,7 @@ private fun optionIcon(label: String): ImageVector = when {
     label.contains("屏幕") -> AppIcons.Screenshot
     label.contains("声音") || label.contains("录音") -> AppIcons.GraphicEq
     label.contains("标题") -> AppIcons.Edit
+    label.contains("邀请") -> AppIcons.PersonAdd
     label.contains("关闭语音频道") -> AppIcons.CallEnd
     label.contains("推流") -> AppIcons.Info
     else -> AppIcons.Circle
@@ -213,7 +215,7 @@ private fun InputDialog(
     fun submit() {
         val text = value.trim()
         if (text.isBlank()) {
-            error = "标题不能为空"
+            error = "内容不能为空"
             return
         }
         onDismiss()

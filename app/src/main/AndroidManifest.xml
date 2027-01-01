@@ -291,6 +291,43 @@
             android:launchMode="singleTop"
             android:screenOrientation="fullUser"
             android:theme="@style/Theme.Murexide.Floating" />
+        <activity
+            android:name=".ui.oauth.OAuthAuthorizeActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Murexide">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="yunhu"
+                    android:host="oauth"
+                    android:pathPrefix="/app/open" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="oauth2.jwzhd.com"
+                    android:pathPrefix="/oauth/app/open" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ui.settings.ApiKeysActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Murexide"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ui.mine.TokenCenterActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Murexide" />
+        <activity
+            android:name=".ui.mine.InviteBetaActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Murexide"
+            android:windowSoftInputMode="adjustResize" />
         <service
             android:name=".ui.live.LiveScreenCaptureService"
             android:exported="false"

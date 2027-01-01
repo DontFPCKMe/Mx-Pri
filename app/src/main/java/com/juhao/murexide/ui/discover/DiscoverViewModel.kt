@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class DiscoverTab { BOTS, GROUPS }
+enum class DiscoverTab { BOTS, GROUPS, LAKESIDE }
 
 data class DiscoverUiState(
     val currentTab: DiscoverTab = DiscoverTab.BOTS,

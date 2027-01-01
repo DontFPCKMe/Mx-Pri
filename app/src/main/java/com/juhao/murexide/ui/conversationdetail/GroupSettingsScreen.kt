@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.juhao.murexide.ui.components.*
+import com.juhao.murexide.ui.settings.GroupMessageBlocksDialog
 import kotlinx.coroutines.flow.collectLatest
 
 private val MsgTypeOptions = listOf(
@@ -65,6 +66,7 @@ fun GroupSettingsScreen(
 
     var showMsgTypeDialog by remember { mutableStateOf(false) }
     var showGroupCodeDialog by remember { mutableStateOf(false) }
+    var showGroupBlocksDialog by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -219,7 +221,65 @@ fun GroupSettingsScreen(
                 isEnabled = uiState.canManage,
                 onCheckedChange = viewModel::toggleHideMembers,
                 isTop = false,
+                isBottom = false
+            )
+            SettingsSwitchItem(
+                icon = AppIcons.PersonRemove,
+                title = "禁止群成员互加好友",
+                subtitle = "开启后普通成员无法通过群聊互相添加好友",
+                checked = uiState.blockFriends,
+                isEnabled = uiState.canManage,
+                onCheckedChange = viewModel::toggleBlockFriends,
+                isTop = false,
                 isBottom = true
+            )
+
+            SettingsGroupHeader("群能力与管理")
+            SettingsItem(
+                icon = AppIcons.AdminPanelSettings,
+                title = "群管理员列表",
+                subtitle = if (uiState.admins.isEmpty()) "查看本群群主与管理员" else "共 ${uiState.admins.size} 位管理人员",
+                isTop = true,
+                isBottom = false,
+                onClick = viewModel::openAdminsSheet
+            )
+            SettingsItem(
+                icon = AppIcons.Code,
+                title = "群指令权限与排序",
+                subtitle = "设置群内机器人指令的可用角色与展示顺序",
+                isEnabled = uiState.canManage,
+                isTop = false,
+                isBottom = false,
+                onClick = viewModel::openGroupInstructionsSheet
+            )
+            SettingsItem(
+                icon = AppIcons.Shield,
+                title = "群消息屏蔽名单",
+                subtitle = "查看并解除本群已屏蔽消息的成员",
+                isTop = false,
+                isBottom = false,
+                onClick = { showGroupBlocksDialog = true }
+            )
+            val statusSummary = buildString {
+                uiState.masterIsVip?.let { append(if (it) "群主 VIP：已开通" else "群主 VIP：未开通") }
+                uiState.shopEntryStatus?.let { pos ->
+                    if (isNotEmpty()) append(" · ")
+                    append(
+                        when (pos) {
+                            1 -> "群商城：功能面板"
+                            2 -> "群商城：悬浮入口"
+                            else -> "群商城：未开启"
+                        }
+                    )
+                }
+            }.ifBlank { "暂未获取到扩展状态" }
+            SettingsItem(
+                icon = AppIcons.WorkspacePremium,
+                title = "群扩展状态",
+                subtitle = statusSummary,
+                isTop = false,
+                isBottom = true,
+                onClick = {}
             )
 
             run {
@@ -613,6 +673,35 @@ fun GroupSettingsScreen(
                     Text("取消")
                 }
             }
+        )
+    }
+
+    if (uiState.showAdminsSheet) {
+        GroupAdminsSheet(
+            admins = uiState.admins,
+            isLoading = uiState.isLoadingAdmins,
+            onDismiss = viewModel::closeAdminsSheet
+        )
+    }
+
+    if (uiState.showGroupInstructionsSheet) {
+        GroupInstructionManageSheet(
+            instructions = uiState.groupInstructions,
+            authMap = uiState.instructionAuthMap,
+            isLoading = uiState.isLoadingGroupInstructions,
+            isSaving = uiState.isSavingGroupInstructions,
+            sortDirty = uiState.groupInstructionSortDirty,
+            onDismiss = viewModel::closeGroupInstructionsSheet,
+            onMove = viewModel::moveGroupInstruction,
+            onSaveSort = viewModel::saveGroupInstructionSort,
+            onUpdateAuth = viewModel::updateGroupInstructionAuth
+        )
+    }
+
+    if (showGroupBlocksDialog) {
+        GroupMessageBlocksDialog(
+            filterGroupId = viewModel.groupId,
+            onDismiss = { showGroupBlocksDialog = false }
         )
     }
 }

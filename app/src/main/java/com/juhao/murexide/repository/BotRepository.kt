@@ -5,6 +5,10 @@ import com.juhao.murexide.data.BotUserSettingsItem
 import com.juhao.murexide.data.GroupBotPermission
 import com.juhao.murexide.data.GroupBotPermissionItem
 import com.juhao.murexide.network.NetworkClient
+import com.juhao.murexide.proto.bot.bot_edit
+import com.juhao.murexide.proto.bot.bot_edit_send
+import com.juhao.murexide.proto.bot.bot_info
+import com.juhao.murexide.proto.bot.bot_info_send
 import com.juhao.murexide.proto.bot.bot_stop
 import com.juhao.murexide.proto.bot.bot_stop_send
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +49,24 @@ data class ManagedBot(
     /** 0-url 订阅，1-wss 订阅 */
     val subscribeType: Int = 0,
     val settingJson: String = "",
-    val headcount: Long = 0
+    val headcount: Long = 0,
+    val isBigModel: Boolean = false
+)
+
+@Serializable
+data class BotLlmConfig(
+    val botId: String,
+    val isBigModel: Int = 1,
+    val llmId: Int = 0,
+    val llmName: String = "自定义",
+    val llmModelName: String = "",
+    val llmBaseUrl: String = "",
+    val key: String = "",
+    val prompt: String = "",
+    val paramJson: String = "{}",
+    val mcpJson: String = "{\"mcpServers\":{}}",
+    val isNeedReply: Int = 1,
+    val historyCount: Int = 10
 )
 
 /** 机器人管理接口（JSON），文档见 /api/v1/bot。 */
@@ -119,7 +140,7 @@ class BotRepository(
             bots.firstOrNull { it.botId == botId } ?: throw Exception("只有机器人创建者可以编辑")
         }
 
-    /** 更改机器人信息：名称 / 简介 / 头像 / 公开或私有（可选附带自动进群与限制进群配置）。 */
+    /** 更改机器人信息：优先 1.6.46 Protobuf /v1/bot/edit-bot，失败回退 /v1/bot/web-edit-bot。 */
     suspend fun editBot(
         token: String,
         botId: String,
@@ -129,55 +150,150 @@ class BotRepository(
         isPrivate: Boolean,
         alwaysAgree: Boolean? = null,
         groupLimit: Boolean? = null
-    ): Result<Unit> = postJson(token, "/v1/bot/web-edit-bot", buildJsonObject {
-        put("nickname", nickname)
-        put("introduction", introduction)
-        put("avatarUrl", avatarUrl)
-        put("botId", botId)
-        put("private", if (isPrivate) 1 else 0)
-        if (alwaysAgree != null) put("alwaysAgree", if (alwaysAgree) 1 else 0)
-        if (groupLimit != null) put("groupLimit", if (groupLimit) 1 else 0)
-    }).map { }
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val protoResult = runCatching {
+            val protoBody = bot_edit_send(
+                bot_id = botId,
+                nickname = nickname,
+                introduction = introduction,
+                avatar_url = avatarUrl,
+                private_ = if (isPrivate) 1 else 0,
+                always_agree = if (alwaysAgree == true) 1L else 0L,
+                group_limit = if (groupLimit == true) 1L else 0L
+            ).encode().toRequestBody("application/x-protobuf".toMediaType())
 
-    /** 停用或启用机器人（/v1/bot/bot-stop，Protobuf；若网关要求 JSON 则自动回退）。 */
+            val request = Request.Builder()
+                .url("$baseUrl/v1/bot/edit-bot")
+                .post(protoBody)
+                .header("token", token)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw Exception("HTTP error: ${response.code}")
+                val decoded = bot_edit.ADAPTER.decode(response.body.bytes())
+                if (decoded.status?.code == 1) Unit
+                else throw Exception(decoded.status?.msg?.ifBlank { "编辑机器人失败" } ?: "编辑机器人失败")
+            }
+        }
+        if (protoResult.isSuccess) return@withContext protoResult
+
+        postJson(token, "/v1/bot/web-edit-bot", buildJsonObject {
+            put("nickname", nickname)
+            put("introduction", introduction)
+            put("avatarUrl", avatarUrl)
+            put("botId", botId)
+            put("private", if (isPrivate) 1 else 0)
+            if (alwaysAgree != null) put("alwaysAgree", if (alwaysAgree) 1 else 0)
+            if (groupLimit != null) put("groupLimit", if (groupLimit) 1 else 0)
+        }).map { }
+    }
+
+    /** 停用或启用机器人（1.6.46: POST /v1/bot/stop-bot Protobuf，兼容回退 /v1/bot/bot-stop）。 */
     suspend fun setBotStop(token: String, botId: String, stop: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val protoResult = runCatching {
-                val requestBody = bot_stop_send(
-                    bot_id = botId,
-                    operation = if (stop) 1L else 0L
-                ).encode().toRequestBody("application/octet-stream".toMediaType())
+            val protoBytes = bot_stop_send(
+                bot_id = botId,
+                operation = if (stop) 1L else 0L
+            ).encode()
 
-                val request = Request.Builder()
-                    .url("$baseUrl/v1/bot/bot-stop")
-                    .post(requestBody)
-                    .header("token", token)
-                    .build()
+            var lastProtoError: Result<Unit>? = null
+            for (path in listOf("/v1/bot/stop-bot", "/v1/bot/bot-stop")) {
+                val attempt = runCatching {
+                    val request = Request.Builder()
+                        .url("$baseUrl$path")
+                        .post(protoBytes.toRequestBody("application/x-protobuf".toMediaType()))
+                        .header("token", token)
+                        .build()
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw Exception("HTTP error: ${response.code}")
-                    }
-                    val decoded = bot_stop.ADAPTER.decode(response.body.bytes())
-                    if (decoded.status?.code == 1) {
-                        Unit
-                    } else {
-                        throw Exception(decoded.status?.msg?.ifBlank { "切换机器人状态失败" } ?: "切换机器人状态失败")
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw Exception("HTTP error: ${response.code}")
+                        }
+                        val decoded = bot_stop.ADAPTER.decode(response.body.bytes())
+                        if (decoded.status?.code == 1) {
+                            Unit
+                        } else {
+                            throw Exception(decoded.status?.msg?.ifBlank { "切换机器人状态失败" } ?: "切换机器人状态失败")
+                        }
                     }
                 }
+                if (attempt.isSuccess) return@withContext attempt
+                if (lastProtoError == null) lastProtoError = attempt
             }
-            if (protoResult.isSuccess) return@withContext protoResult
 
-            postJson(token, "/v1/bot/bot-stop", buildJsonObject {
+            postJson(token, "/v1/bot/stop-bot", buildJsonObject {
                 put("botId", botId)
                 put("id", botId)
                 put("operation", if (stop) 1 else 0)
                 put("isStop", if (stop) 1 else 0)
             }).fold(
                 onSuccess = { Result.success(Unit) },
-                onFailure = { protoResult }
+                onFailure = { lastProtoError ?: Result.failure(it) }
             )
         }
+
+    /** 添加机器人前查询机器人信息（1.6.46: POST /v1/bot/add-friend-bot-info Protobuf）。 */
+    suspend fun getAddFriendBotInfo(token: String, botId: String): Result<ManagedBot> =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = bot_info_send(id = botId)
+                    .encode()
+                    .toRequestBody("application/x-protobuf".toMediaType())
+                val request = Request.Builder()
+                    .url("$baseUrl/v1/bot/add-friend-bot-info")
+                    .post(body)
+                    .header("token", token)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                    }
+                    val decoded = bot_info.ADAPTER.decode(response.body.bytes())
+                    if (decoded.status?.code != 1 || decoded.data_ == null) {
+                        return@use Result.failure(Exception(decoded.status?.msg?.ifBlank { "查询机器人失败" } ?: "查询机器人失败"))
+                    }
+                    val d = decoded.data_
+                    Result.success(
+                        ManagedBot(
+                            botId = d.bot_id.ifBlank { botId },
+                            nickname = d.name,
+                            avatarUrl = d.avatar_url,
+                            introduction = d.introduction,
+                            isPrivate = d.private_ == 1L,
+                            isStop = d.is_stop == 1L,
+                            alwaysAgree = d.always_agree == 1L,
+                            groupLimit = d.group_limit == 1L,
+                            headcount = d.headcount,
+                            isBigModel = d.is_big_model == 1L
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /** 保存大模型机器人与 MCP 配置（1.6.46: POST /v1/bot/llm/llm-save）。 */
+    suspend fun saveBotLlmConfig(token: String, config: BotLlmConfig): Result<Unit> {
+        if (config.llmName == "自定义" && config.isBigModel == 1 && config.llmBaseUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("自定义模型必须填写 Base URL"))
+        }
+        val clampedHistory = config.historyCount.coerceIn(0, 20)
+        return postJson(token, "/v1/bot/llm/llm-save", buildJsonObject {
+            put("botId", config.botId)
+            put("isBigModel", config.isBigModel)
+            put("llmId", config.llmId)
+            put("llmName", config.llmName)
+            put("llmModelName", config.llmModelName)
+            put("llmBaseUrl", config.llmBaseUrl)
+            put("key", config.key)
+            put("prompt", config.prompt)
+            put("paramJson", config.paramJson.ifBlank { "{}" })
+            put("mcpJson", config.mcpJson.ifBlank { "{\"mcpServers\":{}}" })
+            put("isNeedReply", config.isNeedReply)
+            put("historyCount", clampedHistory)
+        }).map { }
+    }
 
     /** 设置机器人是否自动同意进群（/v1/bot/edit-always-agree）。 */
     suspend fun setAlwaysAgree(token: String, botId: String, alwaysAgree: Boolean): Result<Unit> {

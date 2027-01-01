@@ -260,4 +260,190 @@ class DiskRepository {
         }
         primaryResult ?: Result.failure(Exception("删除失败"))
     }
+
+    /** 1.6.46 群云盘文件 MD5 存在性预检（秒传检查 POST /v1/disk/file-exist-check） */
+    suspend fun checkFileExist(
+        token: String,
+        fileMd5: String
+    ): Result<DiskFileExistResult> = withContext(Dispatchers.IO) {
+        postJsonObject(
+            path = "/v1/disk/file-exist-check",
+            token = token,
+            payload = buildJsonObject { put("fileMd5", fileMd5) }
+        ).mapCatching { body ->
+            val root = JSONObject(body)
+            if (root.optInt("code") != 1) {
+                throw Exception(root.optString("msg").ifBlank { "秒传检查失败" })
+            }
+            val data = root.optJSONObject("data")
+            val etag = data?.optString("fileEtag").orEmpty()
+            val qiniuKey = data?.optString("qiniuKey").orEmpty()
+            DiskFileExistResult(
+                exists = etag.isNotBlank() && qiniuKey.isNotBlank(),
+                fileEtag = etag,
+                qiniuKey = qiniuKey
+            )
+        }
+    }
+
+    /**
+     * 1.6.46 获取群 WebDAV 挂载列表（POST /v1/mount-setting/list）。
+     * 若提供 RSA 公钥 PEM，将随机生成 AES-128 Key + IV 并 RSA 加密上传，自动用 AES/CBC/PKCS5Padding 解密 webdavPassword。
+     */
+    suspend fun listMountSettings(
+        token: String,
+        groupId: String,
+        rsaPublicKeyPem: String? = null
+    ): Result<List<WebDavMountSetting>> = withContext(Dispatchers.IO) {
+        var plainAesKey: ByteArray? = null
+        var plainIv: ByteArray? = null
+        var encryptKey = ""
+        var encryptIv = ""
+
+        if (!rsaPublicKeyPem.isNullOrBlank()) {
+            runCatching {
+                val rnd = java.security.SecureRandom()
+                val keyBytes = ByteArray(16).also { rnd.nextBytes(it) }
+                val ivBytes = ByteArray(16).also { rnd.nextBytes(it) }
+                val keyB64 = android.util.Base64.encodeToString(keyBytes, android.util.Base64.NO_WRAP)
+                val ivB64 = android.util.Base64.encodeToString(ivBytes, android.util.Base64.NO_WRAP)
+                encryptKey = rsaEncryptBase64(keyB64.toByteArray(Charsets.UTF_8), rsaPublicKeyPem)
+                encryptIv = rsaEncryptBase64(ivB64.toByteArray(Charsets.UTF_8), rsaPublicKeyPem)
+                plainAesKey = keyBytes
+                plainIv = ivBytes
+            }
+        }
+
+        postJsonObject(
+            path = "/v1/mount-setting/list",
+            token = token,
+            payload = buildJsonObject {
+                put("groupId", groupId)
+                put("encryptKey", encryptKey)
+                put("encryptIv", encryptIv)
+            }
+        ).mapCatching { body ->
+            val root = JSONObject(body)
+            if (root.optInt("code") != 1) {
+                throw Exception(root.optString("msg").ifBlank { "获取 WebDAV 挂载列表失败" })
+            }
+            val arr = root.optJSONObject("data")?.optJSONArray("list")
+            buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val rawPwd = obj.optString("webdavPassword")
+                        val decryptedPwd = if (rawPwd.isNotBlank() && plainAesKey != null && plainIv != null) {
+                            runCatching { aesCbcDecryptBase64(rawPwd, plainAesKey!!, plainIv!!) }
+                                .getOrDefault(rawPwd)
+                        } else {
+                            rawPwd
+                        }
+                        add(
+                            WebDavMountSetting(
+                                id = obj.optLong("id"),
+                                groupId = obj.optString("groupId").ifBlank { groupId },
+                                mountName = obj.optString("mountName"),
+                                webdavUrl = obj.optString("webdavUrl"),
+                                webdavUserName = obj.optString("webdavUserName"),
+                                webdavPassword = decryptedPwd,
+                                webdavRootPath = obj.optString("webdavRootPath")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 创建群 WebDAV 挂载配置（POST /v1/mount-setting/create） */
+    suspend fun createMountSetting(
+        token: String,
+        groupId: String,
+        mountName: String,
+        webdavUrl: String,
+        webdavUserName: String,
+        webdavPassword: String,
+        webdavRootPath: String
+    ): Result<Unit> = postJsonObject(
+        path = "/v1/mount-setting/create",
+        token = token,
+        payload = buildJsonObject {
+            put("groupId", groupId)
+            put("mountName", mountName.trim())
+            put("webdavUrl", webdavUrl.trim())
+            put("webdavUserName", webdavUserName.trim())
+            put("webdavPassword", webdavPassword)
+            put("webdavRootPath", webdavRootPath.trim().ifBlank { "/" })
+        }
+    ).mapCatching { body -> parseOperationStatus(body, "添加 WebDAV 挂载失败") }
+
+    /** 编辑群 WebDAV 挂载配置（1.6.46: POST /v1/mount-setting/edit） */
+    suspend fun editMountSetting(
+        token: String,
+        id: Long,
+        mountName: String,
+        webdavUrl: String,
+        webdavUserName: String,
+        webdavPassword: String,
+        webdavRootPath: String
+    ): Result<Unit> = postJsonObject(
+        path = "/v1/mount-setting/edit",
+        token = token,
+        payload = buildJsonObject {
+            put("id", id)
+            put("mountName", mountName.trim())
+            put("webdavUrl", webdavUrl.trim())
+            put("webdavUserName", webdavUserName.trim())
+            put("webdavPassword", webdavPassword)
+            put("webdavRootPath", webdavRootPath.trim().ifBlank { "/" })
+        }
+    ).mapCatching { body -> parseOperationStatus(body, "编辑 WebDAV 挂载失败") }
+
+    /** 删除群 WebDAV 挂载配置（POST /v1/mount-setting/delete） */
+    suspend fun deleteMountSetting(token: String, id: Long): Result<Unit> = postJsonObject(
+        path = "/v1/mount-setting/delete",
+        token = token,
+        payload = buildJsonObject { put("id", id) }
+    ).mapCatching { body -> parseOperationStatus(body, "删除 WebDAV 挂载失败") }
+
+    private fun rsaEncryptBase64(plainBytes: ByteArray, pem: String): String {
+        val cleaned = pem
+            .replace("-----BEGIN PUBLIC KEY-----", "")
+            .replace("-----END PUBLIC KEY-----", "")
+            .replace(Regex("\\s"), "")
+        val keyBytes = android.util.Base64.decode(cleaned, android.util.Base64.DEFAULT)
+        val pubKey = java.security.KeyFactory.getInstance("RSA")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(keyBytes))
+        val cipher = javax.crypto.Cipher.getInstance("RSA/ECB/PKCS1Padding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, pubKey)
+        return android.util.Base64.encodeToString(cipher.doFinal(plainBytes), android.util.Base64.NO_WRAP)
+    }
+
+    private fun aesCbcDecryptBase64(cipherBase64: String, keyBytes: ByteArray, ivBytes: ByteArray): String {
+        val encrypted = android.util.Base64.decode(cipherBase64, android.util.Base64.DEFAULT)
+        val cipher = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.IvParameterSpec(ivBytes)
+        )
+        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    }
 }
+
+data class DiskFileExistResult(
+    val exists: Boolean,
+    val fileEtag: String = "",
+    val qiniuKey: String = ""
+)
+
+data class WebDavMountSetting(
+    val id: Long = 0L,
+    val groupId: String = "",
+    val mountName: String = "",
+    val webdavUrl: String = "",
+    val webdavUserName: String = "",
+    val webdavPassword: String = "",
+    val webdavRootPath: String = "/"
+)

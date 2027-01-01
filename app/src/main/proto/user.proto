@@ -30,6 +30,7 @@ message info {
         int32 is_vip = 9;
         int64 vip_expired_time = 10;
         string invitation_code = 12;
+        double token_count = 13;
     }
 }
 

@@ -145,7 +145,7 @@ class StickerDetailViewModel(
                 val uploader = QiniuUploader(
                     context = context,
                     userToken = token,
-                    uploadType = 1
+                    uploadType = QiniuUploader.UPLOAD_TYPE_STICKER
                 )
                 val result = uploader.uploadFromUri(context, uri) { progress ->
                     _uploadProgress.value = progress

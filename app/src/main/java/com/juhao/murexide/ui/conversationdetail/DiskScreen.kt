@@ -243,6 +243,13 @@ fun DiskScreen(
                     Icon(AppIcons.Add, contentDescription = "新建文件夹")
                 }
                 IconButton(
+                    onClick = { viewModel.openMountSheet() },
+                    enabled = !state.isDeleting,
+                    modifier = Modifier.testTag("disk_webdav_button")
+                ) {
+                    Icon(AppIcons.Storage, contentDescription = "WebDAV 挂载")
+                }
+                IconButton(
                     onClick = { uploadPicker.launch("*/*") },
                     enabled = !state.isUploading && !state.isDeleting,
                     modifier = Modifier.testTag("disk_upload_file_button")
@@ -525,6 +532,19 @@ fun DiskScreen(
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
             }
+        )
+    }
+
+    if (state.showMountSheet) {
+        DiskWebDavSheet(
+            mounts = state.mounts,
+            isLoading = state.isLoadingMounts,
+            isSaving = state.isSavingMount,
+            canManage = state.canManageAll,
+            onDismiss = viewModel::closeMountSheet,
+            onRefresh = viewModel::loadMounts,
+            onSave = viewModel::saveMount,
+            onDelete = viewModel::deleteMount
         )
     }
 }

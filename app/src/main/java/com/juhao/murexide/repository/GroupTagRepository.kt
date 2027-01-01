@@ -115,6 +115,24 @@ class GroupTagRepository {
         return postJson(token, "/v1/group-tag/relate-cancel", body).map { }
     }
 
+    /** 群标签组排序（1.6.46: POST /v1/group-tag/sort） */
+    suspend fun sortTags(token: String, groupId: String, orderedTagIds: List<Long>): Result<Unit> {
+        val sortArr = org.json.JSONArray()
+        orderedTagIds.forEachIndexed { index, tagId ->
+            sortArr.put(
+                JSONObject().apply {
+                    put("tagId", tagId)
+                    put("sort", index + 1)
+                }
+            )
+        }
+        val body = JSONObject().apply {
+            put("groupId", groupId)
+            put("sort", sortArr)
+        }
+        return postJson(token, "/v1/group-tag/sort", body).map { }
+    }
+
     suspend fun listTagMembers(
         token: String,
         groupId: String,

@@ -94,7 +94,8 @@ class ConversationDetailRepository(
         isPrivate: Boolean,
         hideGroupMembers: Boolean,
         categoryName: String = "",
-        categoryId: Long = 0L
+        categoryId: Long = 0L,
+        blockFriends: Boolean = false
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
             val body = edit_group_send(
@@ -107,7 +108,8 @@ class ConversationDetailRepository(
                 category_name = categoryName,
                 category_id = categoryId,
                 private_ = if (isPrivate) 1 else 0,
-                hide_group_members = if (hideGroupMembers) 1L else 0L
+                hide_group_members = if (hideGroupMembers) 1L else 0L,
+                block_friends = if (blockFriends) 1L else 0L
             ).encode()
 
             client.newCall(buildRequest("/v1/group/edit-group", token, body)).execute().use { response ->
@@ -279,9 +281,12 @@ class ConversationDetailRepository(
                             directJoin = (d?.direct_join ?: 0) == 1,
                             historyMsg = (d?.history_msg ?: 0) == 1,
                             hideGroupMembers = (d?.hide_group_members ?: 0L) == 1L,
+                            blockFriends = (d?.block_friends ?: 0L) == 1L,
                             limitedMsgType = d?.limited_msg_type?.takeIf { it.isNotEmpty() } ?: "",
                             denyMembersUploadToGroupDisk =
-                                (d?.deny_members_upload_to_group_disk ?: 0L) == 1L
+                                (d?.deny_members_upload_to_group_disk ?: 0L) == 1L,
+                            banReason = d?.ban_reason?.takeIf { it.isNotEmpty() },
+                            isJoined = d?.is_joined ?: true
                         )
                     )
                 }
@@ -320,6 +325,8 @@ class ConversationDetailRepository(
                             groupLimit = (d?.group_limit ?: 0L) == 1L,
                             isPrivate = (d?.private_ ?: 0L) == 1L,
                             isStop = (d?.is_stop ?: 0L) == 1L,
+                            isBigModel = (d?.is_big_model ?: 0L) == 1L,
+                            banReason = d?.ban_reason?.takeIf { it.isNotEmpty() },
                             doNotDisturb = (d?.do_not_disturb ?: 0L) == 1L
                         )
                     )

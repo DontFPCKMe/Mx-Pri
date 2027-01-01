@@ -43,7 +43,9 @@ data class GroupTagUiState(
     val isLoadingMembers: Boolean = false,
     val isLoadingMoreMembers: Boolean = false,
     val memberKeyword: String = "",
-    val pendingUserId: String? = null
+    val pendingUserId: String? = null,
+    val sortDirty: Boolean = false,
+    val isSavingSort: Boolean = false
 )
 
 class GroupTagViewModel(
@@ -182,6 +184,33 @@ class GroupTagViewModel(
                 _toast.emit("标签已删除")
             }.onFailure { error ->
                 _toast.emit(error.message ?: "删除失败")
+            }
+        }
+    }
+
+    fun moveTag(fromIndex: Int, toIndex: Int) {
+        val current = _uiState.value.tags.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices) return
+        val moved = current.removeAt(fromIndex)
+        current.add(toIndex, moved)
+        _uiState.update { it.copy(tags = current, sortDirty = true) }
+    }
+
+    fun saveTagSort() {
+        val state = _uiState.value
+        if (state.isSavingSort || !state.sortDirty || state.tags.isEmpty()) return
+        _uiState.update { it.copy(isSavingSort = true) }
+        viewModelScope.launch {
+            tagRepository.sortTags(
+                token = token,
+                groupId = groupId,
+                orderedTagIds = state.tags.map { it.id }
+            ).onSuccess {
+                _uiState.update { it.copy(isSavingSort = false, sortDirty = false) }
+                _toast.emit("标签排序已保存")
+            }.onFailure { error ->
+                _uiState.update { it.copy(isSavingSort = false) }
+                _toast.emit(error.message ?: "保存标签排序失败")
             }
         }
     }

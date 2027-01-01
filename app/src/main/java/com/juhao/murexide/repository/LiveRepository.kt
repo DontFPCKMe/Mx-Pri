@@ -178,4 +178,64 @@ class LiveRepository(
             )
         }
     }
+
+    /** 1.6.46 加入通话房间（POST /v1/live/join），返回 joinToken（如有） */
+    suspend fun joinCall(
+        token: String,
+        roomId: String,
+        selfId: String,
+        sdp: String = "",
+        type: String = "answer"
+    ): Result<String> {
+        val payload = org.json.JSONObject().apply {
+            put("roomId", roomId)
+            put("selfId", selfId)
+            if (sdp.isNotBlank()) {
+                put("rtcDescription", org.json.JSONObject().apply {
+                    put("type", type)
+                    put("sdp", sdp)
+                })
+            }
+        }.toString()
+        return post(token = token, path = "/v1/live/join", payload = payload) { root ->
+            val data = root["data"]?.jsonObject
+            data?.get("joinToken")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
+        }
+    }
+
+    /** 1.6.46 邀请成员加入多人通话（POST /v1/live/invite，单次最多 5 人，以 # 拼接） */
+    suspend fun inviteMembers(
+        token: String,
+        roomId: String,
+        userIds: List<String>
+    ): Result<Unit> {
+        val valid = userIds.map(String::trim).filter(String::isNotBlank).distinct().take(5)
+        if (valid.isEmpty()) return Result.failure(IllegalArgumentException("请至少选择一名邀请成员"))
+        val payload = org.json.JSONObject().apply {
+            put("roomId", roomId)
+            put("userIds", valid.joinToString("#"))
+        }.toString()
+        return post(token = token, path = "/v1/live/invite", payload = payload) { }
+    }
+
+    /** 1.6.46 拒接来电（POST /v1/live/refuse） */
+    suspend fun refuseCall(token: String, roomId: String): Result<Unit> =
+        postRoomSignal(token, "/v1/live/refuse", roomId)
+
+    /** 1.6.46 主叫取消呼叫（POST /v1/live/cancel） */
+    suspend fun cancelCall(token: String, roomId: String): Result<Unit> =
+        postRoomSignal(token, "/v1/live/cancel", roomId)
+
+    /** 1.6.46 占线忙线反馈（POST /v1/live/busy） */
+    suspend fun reportBusy(token: String, roomId: String): Result<Unit> =
+        postRoomSignal(token, "/v1/live/busy", roomId)
+
+    /** 1.6.46 通话连接失败上报（POST /v1/live/failed） */
+    suspend fun reportFailed(token: String, roomId: String): Result<Unit> =
+        postRoomSignal(token, "/v1/live/failed", roomId)
+
+    private suspend fun postRoomSignal(token: String, path: String, roomId: String): Result<Unit> {
+        val payload = org.json.JSONObject().apply { put("roomId", roomId) }.toString()
+        return post(token = token, path = path, payload = payload) { }
+    }
 }

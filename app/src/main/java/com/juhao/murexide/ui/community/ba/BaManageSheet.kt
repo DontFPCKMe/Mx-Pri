@@ -50,6 +50,7 @@ fun BaManageSheet(
     var publishAuthority by remember { mutableIntStateOf(0) }
     var editName by remember { mutableStateOf(uiState.ba?.name.orEmpty()) }
     var followerKeyword by remember { mutableStateOf("") }
+    var unlinkGroupId by remember { mutableStateOf("") }
     val editNameState = rememberSyncedTextFieldState(editName) { editName = it }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -289,6 +290,56 @@ fun BaManageSheet(
                                 )
                             } else {
                                 Text("保存设置")
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    ManageCard {
+                        Text(
+                            "关联群聊管理",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "当前关联群数：${uiState.ba?.groupNum ?: 0}，输入群 ID 可解除该群与分区的关联",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = unlinkGroupId,
+                            onValueChange = { unlinkGroupId = it },
+                            label = { Text("要取消关联的群 ID") },
+                            singleLine = true,
+                            enabled = !uiState.isUnlinkingGroup,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.cancelRelateGroup(unlinkGroupId) { success, message ->
+                                    if (success) {
+                                        unlinkGroupId = ""
+                                        Toast.makeText(context, "已取消关联群聊", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, message ?: "取消关联失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            enabled = unlinkGroupId.isNotBlank() && !uiState.isUnlinkingGroup,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            if (uiState.isUnlinkingGroup) {
+                                AppLoadingIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("取消关联群聊")
                             }
                         }
                     }

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.juhao.murexide.data.BotMenuItem
 import com.juhao.murexide.data.InstructionItem
 import com.juhao.murexide.data.local.LocalCache
+import com.juhao.murexide.repository.BotLlmConfig
 import com.juhao.murexide.repository.BotRepository
 import com.juhao.murexide.repository.InstructionRepository
 import com.juhao.murexide.repository.ManagedBot
@@ -58,7 +59,12 @@ data class BotSettingsUiState(
     val showMenuSheet: Boolean = false,
     val menus: List<BotMenuItem> = emptyList(),
     val isLoadingMenus: Boolean = false,
-    val isSubmittingMenu: Boolean = false
+    val isSubmittingMenu: Boolean = false,
+    val menuSortDirty: Boolean = false,
+    // 1.6.46 大模型 / MCP 与长连接监控
+    val showLlmSheet: Boolean = false,
+    val isSavingLlm: Boolean = false,
+    val showWsMonitorSheet: Boolean = false
 ) {
     val infoChanged: Boolean
         get() = original != null && (
@@ -77,7 +83,7 @@ data class BotSettingsUiState(
 
 class BotSettingsViewModel(
     private val token: String,
-    private val botId: String,
+    val botId: String,
     fallbackName: String = "",
     fallbackAvatar: String = "",
     private val repository: BotRepository = BotRepository(),
@@ -427,11 +433,66 @@ class BotSettingsViewModel(
         viewModelScope.launch {
             instructionRepository.getBotMenus(token, botId)
                 .onSuccess { list ->
-                    _uiState.update { it.copy(menus = list, isLoadingMenus = false) }
+                    _uiState.update {
+                        it.copy(menus = list, isLoadingMenus = false, menuSortDirty = false)
+                    }
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(isLoadingMenus = false) }
                     _events.emit(BotSettingsEvent.ShowToast(e.message ?: "获取快捷菜单失败"))
+                }
+        }
+    }
+
+    fun moveMenu(fromIndex: Int, toIndex: Int) {
+        val current = _uiState.value.menus.toMutableList()
+        if (fromIndex !in current.indices || toIndex !in current.indices) return
+        val moved = current.removeAt(fromIndex)
+        current.add(toIndex, moved)
+        _uiState.update { it.copy(menus = current, menuSortDirty = true) }
+    }
+
+    fun saveMenuSort() {
+        val state = _uiState.value
+        if (state.isSubmittingMenu || !state.menuSortDirty) return
+        _uiState.update { it.copy(isSubmittingMenu = true) }
+        viewModelScope.launch {
+            instructionRepository.sortBotMenus(
+                token = token,
+                orderedIds = state.menus.map { it.id }
+            ).onSuccess {
+                _uiState.update { it.copy(isSubmittingMenu = false, menuSortDirty = false) }
+                _events.emit(BotSettingsEvent.ShowToast("快捷菜单排序已保存"))
+            }.onFailure { e ->
+                _uiState.update { it.copy(isSubmittingMenu = false) }
+                _events.emit(BotSettingsEvent.ShowToast("排序保存失败: ${e.message}"))
+            }
+        }
+    }
+
+    fun openLlmSheet() = _uiState.update { it.copy(showLlmSheet = true) }
+    fun closeLlmSheet() = _uiState.update { it.copy(showLlmSheet = false) }
+    fun openWsMonitorSheet() = _uiState.update { it.copy(showWsMonitorSheet = true) }
+    fun closeWsMonitorSheet() = _uiState.update { it.copy(showWsMonitorSheet = false) }
+
+    fun saveLlmConfig(config: BotLlmConfig) {
+        if (_uiState.value.isSavingLlm) return
+        _uiState.update { it.copy(isSavingLlm = true) }
+        viewModelScope.launch {
+            repository.saveBotLlmConfig(token, config)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isSavingLlm = false,
+                            showLlmSheet = false,
+                            original = it.original?.copy(isBigModel = config.isBigModel == 1)
+                        )
+                    }
+                    _events.emit(BotSettingsEvent.ShowToast("大模型与 MCP 配置已保存"))
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(isSavingLlm = false) }
+                    _events.emit(BotSettingsEvent.ShowToast(e.message ?: "保存大模型配置失败"))
                 }
         }
     }

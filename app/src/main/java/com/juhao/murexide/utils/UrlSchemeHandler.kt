@@ -5,17 +5,20 @@ import android.content.Intent
 import android.util.Log
 import android.widget.Toast
 import androidx.core.net.toUri
+import com.juhao.murexide.repository.OAuthRepository
 import com.juhao.murexide.ui.community.ba.BaDetailActivity
 import com.juhao.murexide.ui.community.detail.PostDetailActivity
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
+import com.juhao.murexide.ui.oauth.OAuthAuthorizeActivity
 
 /**
- * 统一处理 yunhu:// 协议链接（见 api 文档 url_scheme）。
+ * 统一处理 yunhu:// 协议链接与官方 OAuth2 授权链接。
  *
  * 支持：
  * - yunhu://post-detail?id=xxx     跳转文章详情
  * - yunhu://chat-add?id=xxx&type=  打开聊天（user/group/bot）
  * - yunhu://alley-detail?id=xxx    跳转文章分区页面
+ * - yunhu://oauth/app/open?request_id=xxx / https://oauth2.jwzhd.com/oauth/app/open?request_id=xxx 跳转 OAuth2 授权确认页
  * - yunhu://ad?id=xxx              观看广告（不支持）
  *
  * 供 Markdown 链接、静态 HTML 消息、消息点击等各处复用。
@@ -24,14 +27,30 @@ object UrlSchemeHandler {
 
     private const val TAG = "UrlSchemeHandler"
 
-    fun isYunhuScheme(url: String): Boolean = url.startsWith("yunhu://")
+    fun isYunhuScheme(url: String): Boolean =
+        url.startsWith("yunhu://") || OAuthRepository.extractRequestId(url) != null
 
     fun handle(context: Context, url: String): Boolean {
-        if (!isYunhuScheme(url)) return false
+        val oauthReqId = OAuthRepository.extractRequestId(url)
+        if (oauthReqId != null && (url.startsWith("yunhu://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))) {
+            OAuthAuthorizeActivity.start(context, oauthReqId)
+            return true
+        }
+        if (!url.startsWith("yunhu://")) return false
 
         return try {
             val uri = url.toUri()
             when (uri.host) {
+                "oauth" -> {
+                    val reqId = OAuthRepository.extractRequestId(url)
+                    if (reqId != null) {
+                        OAuthAuthorizeActivity.start(context, reqId)
+                    } else {
+                        toast(context, "无效的 OAuth 授权链接")
+                    }
+                    true
+                }
+
                 "post-detail" -> {
                     val id = uri.getQueryParameter("id")?.toIntOrNull()
                     if (id != null && id > 0) {

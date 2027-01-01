@@ -445,6 +445,44 @@ class PostDetailViewModel(
         }
     }
 
+    fun loadAvailableMoveBas() {
+        val repo = repository ?: return
+        val userId = accountStorage.getCurrentUserIdSync() ?: return
+        if (_uiState.value.isLoadingMoveBas) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoveBas = true) }
+            repo.getBaListByCreate(userId)
+                .onSuccess { list ->
+                    _uiState.update { it.copy(isLoadingMoveBas = false, availableMoveBas = list) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingMoveBas = false) }
+                }
+        }
+    }
+
+    fun movePost(targetBaId: Int, onResult: (Boolean, String?) -> Unit) {
+        val repo = repository ?: return
+        if (_uiState.value.isMovingPost) return
+        if (targetBaId <= 0) {
+            onResult(false, "请输入有效的目标分区 ID")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMovingPost = true) }
+            repo.movePost(postId, targetBaId)
+                .onSuccess {
+                    _uiState.update { it.copy(isMovingPost = false) }
+                    refreshDetail()
+                    onResult(true, null)
+                }
+                .onFailure { error ->
+                    _uiState.update { it.copy(isMovingPost = false) }
+                    onResult(false, error.message ?: "移动文章失败")
+                }
+        }
+    }
+
     fun rewardPost(amount: Double, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         val repo = repository ?: return
         val post = _uiState.value.post ?: return
@@ -552,6 +590,9 @@ data class PostDetailUiState(
     val isManageEnabled: Boolean = false,
     val isBaManager: Boolean = false,
     val isTogglingSticky: Boolean = false,
+    val isMovingPost: Boolean = false,
+    val isLoadingMoveBas: Boolean = false,
+    val availableMoveBas: List<BaItem> = emptyList(),
     val isRewarding: Boolean = false,
     val isDeleted: Boolean = false,
     val error: String? = null

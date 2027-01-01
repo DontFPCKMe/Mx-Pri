@@ -127,6 +127,28 @@ private data class ForwardStatusResponse(
     val msg: String = ""
 )
 
+@Serializable
+data class MessageUpdateEventItem(
+    val id: Long = 0L,
+    val msgId: String = "",
+    val eventType: Int = 0,
+    val eventTime: Long = 0L
+)
+
+@Serializable
+data class MessageUpdateEventPage(
+    val events: List<MessageUpdateEventItem> = emptyList(),
+    val nextCursorId: Long = 0L,
+    val hasMore: Boolean = false
+)
+
+@Serializable
+private data class MessageUpdateEventResponse(
+    val code: Int = 0,
+    val msg: String = "",
+    val data: MessageUpdateEventPage? = null
+)
+
 private val forwardJson = Json { ignoreUnknownKeys = true }
 
 internal fun createForwardMessageJson(
@@ -398,6 +420,74 @@ class MessageRepository(
             } catch (e: Exception) {
                 Result.failure(e)
             }
+        }
+    }
+
+    /** 1.6.46 按游标增量拉取会话消息变更事件（撤回/编辑同步，JSON POST /v1/msg/list-message-by-update） */
+    suspend fun listMessageUpdateEvents(
+        token: String,
+        chatId: String,
+        chatType: Int,
+        cursorId: Long = 0L,
+        size: Int = 100
+    ): Result<MessageUpdateEventPage> = withContext(Dispatchers.IO) {
+        try {
+            val payload = buildJsonObject {
+                put("chatId", chatId)
+                put("chatType", chatType)
+                put("cursorId", cursorId.coerceAtLeast(0L))
+                put("size", size.coerceIn(1, 200))
+            }
+            val request = Request.Builder()
+                .url("$baseUrl/v1/msg/list-message-by-update")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("token", token)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                }
+                val parsed = forwardJson.decodeFromString<MessageUpdateEventResponse>(response.body.string())
+                if (parsed.code == 1) {
+                    Result.success(parsed.data ?: MessageUpdateEventPage())
+                } else {
+                    Result.failure(Exception(parsed.msg.ifBlank { "增量拉取变更事件失败" }))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** 1.6.46 清空会话云端聊天记录（JSON POST /v1/msg/clean） */
+    suspend fun cleanMessages(
+        token: String,
+        chatId: String,
+        chatType: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val payload = buildJsonObject {
+                put("chatId", chatId)
+                put("chatType", chatType)
+            }
+            val request = Request.Builder()
+                .url("$baseUrl/v1/msg/clean")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("token", token)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                }
+                val parsed = forwardJson.decodeFromString<ForwardStatusResponse>(response.body.string())
+                if (parsed.code == 1) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(Exception(parsed.msg.ifBlank { "清空聊天记录失败" }))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

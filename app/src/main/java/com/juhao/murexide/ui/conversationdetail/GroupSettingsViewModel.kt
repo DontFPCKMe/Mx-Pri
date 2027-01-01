@@ -5,10 +5,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.juhao.murexide.data.GroupMember
+import com.juhao.murexide.data.InstructionItem
 import com.juhao.murexide.data.local.LocalCache
 import com.juhao.murexide.repository.ConversationDetailRepository
 import com.juhao.murexide.repository.GroupMemberRepository
 import com.juhao.murexide.repository.GroupRepository
+import com.juhao.murexide.repository.InstructionRepository
 import com.juhao.murexide.utils.QiniuUploader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,6 +32,7 @@ data class GroupSettingsUiState(
     val historyMsg: Boolean = false,
     val isPrivate: Boolean = false,
     val hideGroupMembers: Boolean = false,
+    val blockFriends: Boolean = false,
     val myGroupNickname: String = "",
     val categoryName: String = "",
     val categoryId: Long = 0L,
@@ -57,7 +60,19 @@ data class GroupSettingsUiState(
     val transferTarget: GroupMember? = null,
     val isTransferringOwner: Boolean = false,
     val showDismissConfirm: Boolean = false,
-    val isDismissingGroup: Boolean = false
+    val isDismissingGroup: Boolean = false,
+    // 1.6.46 群管理员、群主 VIP、群商城与群指令管理
+    val admins: List<GroupMember> = emptyList(),
+    val showAdminsSheet: Boolean = false,
+    val isLoadingAdmins: Boolean = false,
+    val masterIsVip: Boolean? = null,
+    val shopEntryStatus: Int? = null,
+    val showGroupInstructionsSheet: Boolean = false,
+    val groupInstructions: List<InstructionItem> = emptyList(),
+    val instructionAuthMap: Map<Long, Int> = emptyMap(),
+    val isLoadingGroupInstructions: Boolean = false,
+    val isSavingGroupInstructions: Boolean = false,
+    val groupInstructionSortDirty: Boolean = false
 ) {
     val isOwner: Boolean get() = permissionLevel == 100
     val canManage: Boolean get() = permissionLevel >= 2
@@ -65,12 +80,13 @@ data class GroupSettingsUiState(
 
 class GroupSettingsViewModel(
     private val token: String,
-    private val groupId: String,
+    val groupId: String,
     fallbackName: String = "",
     fallbackAvatar: String = "",
     private val repository: ConversationDetailRepository = ConversationDetailRepository(),
     private val groupRepository: GroupRepository = GroupRepository(),
-    private val memberRepository: GroupMemberRepository = GroupMemberRepository()
+    private val memberRepository: GroupMemberRepository = GroupMemberRepository(),
+    private val instructionRepository: InstructionRepository = InstructionRepository()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -113,6 +129,7 @@ class GroupSettingsViewModel(
                             historyMsg = d.historyMsg,
                             isPrivate = d.isPrivate,
                             hideGroupMembers = d.hideGroupMembers,
+                            blockFriends = d.blockFriends,
                             myGroupNickname = d.myGroupNickname ?: "",
                             categoryName = d.categoryName ?: "",
                             categoryId = d.categoryId ?: 0L,
@@ -125,11 +142,30 @@ class GroupSettingsViewModel(
                             recommendation = d.recommendation
                         )
                     }
+                    loadGroupExtras()
                 }
                 .onFailure { e ->
                     _uiState.update { it.copy(isLoading = false) }
                     _events.emit(GroupSettingsEvent.ShowToast(e.message ?: "加载群信息失败"))
                 }
+        }
+    }
+
+    private fun loadGroupExtras() {
+        viewModelScope.launch {
+            groupRepository.checkMasterIsVip(token, groupId).onSuccess { vip ->
+                _uiState.update { it.copy(masterIsVip = vip) }
+            }
+        }
+        viewModelScope.launch {
+            groupRepository.getShopEntryStatus(token, groupId).onSuccess { status ->
+                _uiState.update { it.copy(shopEntryStatus = status) }
+            }
+        }
+        viewModelScope.launch {
+            memberRepository.listAdmins(token, groupId).onSuccess { admins ->
+                _uiState.update { it.copy(admins = admins) }
+            }
         }
     }
 
@@ -153,6 +189,102 @@ class GroupSettingsViewModel(
     }
     fun toggleHideMembers(value: Boolean) = _uiState.update {
         if (it.canManage) it.copy(hideGroupMembers = value) else it
+    }
+    fun toggleBlockFriends(value: Boolean) = _uiState.update {
+        if (it.canManage) it.copy(blockFriends = value) else it
+    }
+
+    fun openAdminsSheet() {
+        _uiState.update { it.copy(showAdminsSheet = true, isLoadingAdmins = it.admins.isEmpty()) }
+        viewModelScope.launch {
+            memberRepository.listAdmins(token, groupId)
+                .onSuccess { list ->
+                    _uiState.update { it.copy(admins = list, isLoadingAdmins = false) }
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(isLoadingAdmins = false) }
+                    _events.emit(GroupSettingsEvent.ShowToast(e.message ?: "加载管理员失败"))
+                }
+        }
+    }
+
+    fun closeAdminsSheet() = _uiState.update { it.copy(showAdminsSheet = false) }
+
+    fun openGroupInstructionsSheet() {
+        _uiState.update {
+            it.copy(
+                showGroupInstructionsSheet = true,
+                isLoadingGroupInstructions = true,
+                groupInstructionSortDirty = false
+            )
+        }
+        viewModelScope.launch {
+            instructionRepository.getGroupBotBundle(token, groupId)
+                .onSuccess { bundle ->
+                    _uiState.update {
+                        it.copy(
+                            groupInstructions = bundle.instructions,
+                            isLoadingGroupInstructions = false
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(isLoadingGroupInstructions = false) }
+                    _events.emit(GroupSettingsEvent.ShowToast(e.message ?: "获取群指令失败"))
+                }
+        }
+    }
+
+    fun closeGroupInstructionsSheet() = _uiState.update { it.copy(showGroupInstructionsSheet = false) }
+
+    fun moveGroupInstruction(from: Int, to: Int) {
+        val list = _uiState.value.groupInstructions.toMutableList()
+        if (from !in list.indices || to !in list.indices) return
+        val item = list.removeAt(from)
+        list.add(to, item)
+        _uiState.update { it.copy(groupInstructions = list, groupInstructionSortDirty = true) }
+    }
+
+    fun saveGroupInstructionSort() {
+        val state = _uiState.value
+        if (!state.canManage || state.isSavingGroupInstructions || !state.groupInstructionSortDirty) return
+        _uiState.update { it.copy(isSavingGroupInstructions = true) }
+        viewModelScope.launch {
+            groupRepository.sortGroupInstructions(
+                token = token,
+                groupId = groupId,
+                orderedInstructionIds = state.groupInstructions.map { it.id }
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(isSavingGroupInstructions = false, groupInstructionSortDirty = false)
+                }
+                _events.emit(GroupSettingsEvent.ShowToast("群指令排序已保存"))
+            }.onFailure { e ->
+                _uiState.update { it.copy(isSavingGroupInstructions = false) }
+                _events.emit(GroupSettingsEvent.ShowToast(e.message ?: "保存排序失败"))
+            }
+        }
+    }
+
+    fun updateGroupInstructionAuth(instructionId: Long, auth: Int) {
+        if (!_uiState.value.canManage || _uiState.value.isSavingGroupInstructions) return
+        _uiState.update {
+            it.copy(
+                isSavingGroupInstructions = true,
+                instructionAuthMap = it.instructionAuthMap + (instructionId to auth)
+            )
+        }
+        viewModelScope.launch {
+            groupRepository.setGroupInstructionAuth(token, groupId, instructionId, auth)
+                .onSuccess {
+                    _uiState.update { it.copy(isSavingGroupInstructions = false) }
+                    _events.emit(GroupSettingsEvent.ShowToast("群指令权限已更新"))
+                }
+                .onFailure { e ->
+                    _uiState.update { it.copy(isSavingGroupInstructions = false) }
+                    _events.emit(GroupSettingsEvent.ShowToast(e.message ?: "设置权限失败"))
+                }
+        }
     }
 
     fun toggleDenyMembersUploadToGroupDisk(value: Boolean) {
@@ -253,6 +385,7 @@ class GroupSettingsViewModel(
                 historyMsg = state.historyMsg,
                 isPrivate = state.isPrivate,
                 hideGroupMembers = state.hideGroupMembers,
+                blockFriends = state.blockFriends,
                 categoryName = state.categoryName,
                 categoryId = state.categoryId
             )

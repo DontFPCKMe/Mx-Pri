@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -120,6 +121,16 @@ private fun TagListPage(
                 AutoMirroredIcon(AppIcons.ArrowBack, contentDescription = "返回")
             }
         },
+        actions = {
+            if (isAdmin && state.sortDirty) {
+                TextButton(
+                    enabled = !state.isSavingSort,
+                    onClick = viewModel::saveTagSort
+                ) {
+                    Text(if (state.isSavingSort) "保存中…" else "保存排序")
+                }
+            }
+        },
         floatingActionButton = {
             if (isAdmin) {
                 ExtendedFloatingActionButton(
@@ -169,10 +180,14 @@ private fun TagListPage(
                     bottom = padding.calculateBottomPadding() + 88.dp
                 )
             ) {
-                items(state.tags, key = { it.id }) { tag ->
+                itemsIndexed(state.tags, key = { _, it -> it.id }) { index, tag ->
                     TagRow(
                         isAdmin = isAdmin,
                         tag = tag,
+                        canMoveUp = index > 0 && !state.isSavingSort,
+                        canMoveDown = index < state.tags.lastIndex && !state.isSavingSort,
+                        onMoveUp = { viewModel.moveTag(index, index - 1) },
+                        onMoveDown = { viewModel.moveTag(index, index + 1) },
                         onClick = { viewModel.openTag(tag) },
                         onEdit = { viewModel.openEditor(tag) },
                         onDelete = { viewModel.requestDelete(tag) }
@@ -199,6 +214,10 @@ private fun TagListPage(
 private fun TagRow(
     isAdmin: Boolean,
     tag: GroupTag,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onClick: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -216,35 +235,40 @@ private fun TagRow(
         },
         trailingContent = {
             if (isAdmin) {
-                Box {
-                    IconButton(
-                        onClick = { expanded = true },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(AppIcons.MoreVert, contentDescription = "更多")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onMoveUp, enabled = canMoveUp) {
+                        Icon(AppIcons.KeyboardArrowUp, contentDescription = "上移标签", modifier = Modifier.size(20.dp))
                     }
-                    ExpressiveDropdownMenu(
-                        expanded = expanded,
-                        onDismissRequest = { expanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("编辑标签") },
-                            leadingIcon = { Icon(AppIcons.Edit, null) },
-                            onClick = {
-                                expanded = false
-                                onEdit()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除标签", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(AppIcons.Delete, null, tint = MaterialTheme.colorScheme.error)
-                            },
-                            onClick = {
-                                expanded = false
-                                onDelete()
-                            }
-                        )
+                    IconButton(onClick = onMoveDown, enabled = canMoveDown) {
+                        Icon(AppIcons.KeyboardArrowDown, contentDescription = "下移标签", modifier = Modifier.size(20.dp))
+                    }
+                    Box {
+                        IconButton(onClick = { expanded = true }) {
+                            Icon(AppIcons.MoreVert, contentDescription = "更多")
+                        }
+                        ExpressiveDropdownMenu(
+                            expanded = expanded,
+                            onDismissRequest = { expanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("编辑标签") },
+                                leadingIcon = { Icon(AppIcons.Edit, null) },
+                                onClick = {
+                                    expanded = false
+                                    onEdit()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除标签", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(AppIcons.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                },
+                                onClick = {
+                                    expanded = false
+                                    onDelete()
+                                }
+                            )
+                        }
                     }
                 }
             }

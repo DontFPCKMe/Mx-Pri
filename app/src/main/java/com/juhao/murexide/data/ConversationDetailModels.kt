@@ -44,8 +44,11 @@ data class ConversationDetail(
     val directJoin: Boolean = false,   // 进群免审核
     val historyMsg: Boolean = false,   // 新成员可见历史消息
     val hideGroupMembers: Boolean = false, // 隐藏群成员
+    val blockFriends: Boolean = false, // 禁止群成员互加好友
     val limitedMsgType: String = "",   // 被限制的消息类型，如 "1,2,3"
     val denyMembersUploadToGroupDisk: Boolean = false, // 禁止成员上传到群云盘
+    val banReason: String? = null,     // 封禁原因
+    val isJoined: Boolean = true,      // 当前用户是否已加入该群
     // 用户
     val nameId: Long? = null,
     val registerTime: String? = null,
@@ -70,7 +73,8 @@ data class ConversationDetail(
     val createTime: Long? = null,
     val usageCount: Long? = null,
     val groupLimit: Boolean = false,
-    val isStop: Boolean = false
+    val isStop: Boolean = false,
+    val isBigModel: Boolean = false
 )
 
 /** The conversation list is the local source of truth after an in-app mute change. */
@@ -135,5 +139,7 @@ data class ConversationDetailUiState(
     val showRemarkSheet: Boolean = false,
     val isSavingRemark: Boolean = false,
     val isBlocked: Boolean = false,
-    val isUpdatingBlock: Boolean = false
+    val isUpdatingBlock: Boolean = false,
+    val isCleaningMessages: Boolean = false,
+    val isSharingCard: Boolean = false
 )

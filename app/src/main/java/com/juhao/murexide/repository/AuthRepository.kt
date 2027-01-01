@@ -422,7 +422,8 @@ class AuthRepository {
                                     email = data.email,
                                     coin = data.coin,
                                     isVip = data.is_vip == 1,
-                                    invitationCode = data.invitation_code
+                                    invitationCode = data.invitation_code,
+                                    tokenCount = data.token_count
                                 )
                             LocalCache.currentAccountId()?.let { accountId ->
                                 LocalCache.recordCoinBalanceDeltaIfChanged(accountId, mapped.coin)
@@ -950,5 +951,6 @@ data class UserInfo(
     val email: String,
     val coin: Double,
     val isVip: Boolean,
-    val invitationCode: String
+    val invitationCode: String,
+    val tokenCount: Double = 0.0
 )

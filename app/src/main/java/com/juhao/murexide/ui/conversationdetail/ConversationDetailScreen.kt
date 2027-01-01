@@ -128,6 +128,8 @@ fun ConversationDetailScreen(
     var showMore by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    var showCleanConfirm by remember { mutableStateOf(false) }
+    var showShareCardDialog by remember { mutableStateOf(false) }
     var uploadingBackground by remember { mutableStateOf(false) }
     val groupListState = rememberLazyListState()
     val userListState = rememberLazyListState()
@@ -281,6 +283,21 @@ fun ConversationDetailScreen(
                                 )
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("清空云端聊天记录", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    AppIcons.Delete,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            enabled = !state.isCleaningMessages,
+                            onClick = {
+                                showMore = false
+                                showCleanConfirm = true
+                            }
+                        )
                     }
                     if (detail?.chatType == 1 && detail.chatId != currentUserId) {
                         if (state.isAdded == true) {
@@ -412,6 +429,7 @@ fun ConversationDetailScreen(
                         onKickMember = viewModel::requestKickMember,
                         onGagMember = viewModel::requestGagMember,
                         onAdminToggle = viewModel::requestAdminToggle,
+                        onBlockMemberMessages = viewModel::blockGroupMemberMessages,
                         canManageBots = detail.permissionLevel >= 2,
                         onRemoveBot = viewModel::requestRemoveBot,
                         onBotPermission = viewModel::requestBotPermission,
@@ -555,6 +573,10 @@ fun ConversationDetailScreen(
         shareState = shareState,
         onDismiss = viewModel::closeShareDialog,
         onRetry = viewModel::openShareDialog,
+        onShareOfficialCard = {
+            viewModel.closeShareDialog()
+            showShareCardDialog = true
+        },
         onShareCard = {
             val html = viewModel.buildShareCardHtml()
             viewModel.closeShareDialog()
@@ -570,6 +592,46 @@ fun ConversationDetailScreen(
             }
         }
     )
+
+    if (showCleanConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!state.isCleaningMessages) showCleanConfirm = false },
+            icon = { Icon(AppIcons.Warning, null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("清空云端聊天记录") },
+            text = { Text("确定要清空当前会话在云端保存的聊天记录吗？此操作不可撤销。") },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.isCleaningMessages,
+                    onClick = {
+                        showCleanConfirm = false
+                        viewModel.cleanCloudMessages()
+                    }
+                ) {
+                    Text("清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !state.isCleaningMessages,
+                    onClick = { showCleanConfirm = false }
+                ) { Text("取消") }
+            }
+        )
+    }
+
+    if (showShareCardDialog && detail != null) {
+        ShareCardRecipientsDialog(
+            token = viewModel.token,
+            targetName = detail.name.ifBlank { detail.chatId },
+            isSending = state.isSharingCard,
+            onDismiss = { showShareCardDialog = false },
+            onSend = { recipients ->
+                viewModel.shareCardToRecipients(recipients) {
+                    showShareCardDialog = false
+                }
+            }
+        )
+    }
 
     if (state.showRemarkSheet && detail != null && detail.chatType == 1) {
         FriendRemarkBottomSheet(
@@ -697,6 +759,7 @@ private fun ConversationDetailContent(
     onKickMember: (GroupMember) -> Unit,
     onGagMember: (GroupMember) -> Unit,
     onAdminToggle: (GroupMember) -> Unit,
+    onBlockMemberMessages: (GroupMember) -> Unit,
     canManageBots: Boolean,
     onRemoveBot: (BotItem) -> Unit,
     onBotPermission: (BotItem) -> Unit,
@@ -793,9 +856,11 @@ private fun ConversationDetailContent(
                     onOpenMember = onOpenMember,
                     canManageMembers = canManageMembers,
                     isGroupOwner = isGroupOwner,
+                    currentUserId = currentUserId,
                     onKickMember = onKickMember,
                     onGagMember = onGagMember,
-                    onAdminToggle = onAdminToggle
+                    onAdminToggle = onAdminToggle,
+                    onBlockMemberMessages = onBlockMemberMessages
                 )
                 1 -> botTabItems(
                     cardColor = cardColor,
@@ -958,9 +1023,11 @@ private fun LazyListScope.memberTabItems(
     onOpenMember: (GroupMember) -> Unit,
     canManageMembers: Boolean,
     isGroupOwner: Boolean,
+    currentUserId: String,
     onKickMember: (GroupMember) -> Unit,
     onGagMember: (GroupMember) -> Unit,
-    onAdminToggle: (GroupMember) -> Unit
+    onAdminToggle: (GroupMember) -> Unit,
+    onBlockMemberMessages: (GroupMember) -> Unit
 ) {
     item(key = "members-search") {
         DetailCardSegment(cardColor = cardColor, isTop = true) {
@@ -1004,10 +1071,12 @@ private fun LazyListScope.memberTabItems(
                         member = member,
                         canManage = canManageMembers && member.permissionLevel != 100,
                         canSetAdmin = isGroupOwner && member.permissionLevel != 100,
+                        canBlockMessages = member.userId != currentUserId,
                         onClick = { onOpenMember(member) },
                         onKick = { onKickMember(member) },
                         onGag = { onGagMember(member) },
-                        onAdminToggle = { onAdminToggle(member) }
+                        onAdminToggle = { onAdminToggle(member) },
+                        onBlockMessages = { onBlockMemberMessages(member) }
                     )
                 }
             }
@@ -1582,6 +1651,7 @@ private fun ShareLinkSheet(
     shareState: ShareLinkDialogState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
+    onShareOfficialCard: () -> Unit,
     onShareCard: () -> Unit
 ) {
     if (!shareState.isOpen) return
@@ -1688,6 +1758,16 @@ private fun ShareLinkSheet(
                             Spacer(Modifier.width(8.dp))
                             Text("复制链接")
                         }
+                        Button(
+                            onClick = onShareOfficialCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Icon(AppIcons.PersonAdd, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("发送云湖名片给好友/群聊")
+                        }
                         OutlinedButton(
                             onClick = onShareCard,
                             modifier = Modifier
@@ -1696,7 +1776,7 @@ private fun ShareLinkSheet(
                         ) {
                             Icon(AppIcons.Share, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("直接分享")
+                            Text("以 HTML 卡片分享")
                         }
                     }
                 }
@@ -2081,48 +2161,58 @@ private fun MemberRow(
     member: GroupMember,
     canManage: Boolean,
     canSetAdmin: Boolean,
+    canBlockMessages: Boolean,
     onClick: () -> Unit,
     onKick: () -> Unit,
     onGag: () -> Unit,
-    onAdminToggle: () -> Unit
+    onAdminToggle: () -> Unit,
+    onBlockMessages: () -> Unit
 ) {
     var expanded by remember(member.userId) { mutableStateOf(false) }
     ListItem(
         onClick = onClick,
         leadingContent = { Avatar(url = member.avatarUrl, size = 46.dp) },
         trailingContent = {
-            if (canManage) {
+            if (canManage || canBlockMessages) {
                 Box {
                     IconButton(
-                        onClick = { expanded = true },
-                        modifier = Modifier.size(44.dp)
+                        onClick = { expanded = true }
                     ) {
                         Icon(AppIcons.MoreVert, contentDescription = "更多")
                     }
                     ExpressiveDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        if (canSetAdmin) {
+                        if (canBlockMessages) {
                             DropdownMenuItem(
-                                text = { Text(if (member.permissionLevel == 2) "取消管理员" else "设置管理员") },
-                                onClick = { expanded = false; onAdminToggle() },
-                                leadingIcon = { Icon(AppIcons.AdminPanelSettings, null) }
+                                text = { Text("屏蔽该成员群消息") },
+                                onClick = { expanded = false; onBlockMessages() },
+                                leadingIcon = { Icon(AppIcons.Lock, null) }
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text(if (member.isGag) "取消禁言" else "禁言") },
-                            onClick = { expanded = false; onGag() },
-                            leadingIcon = { Icon(AppIcons.MicOff, null) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("踢出群聊", color = MaterialTheme.colorScheme.error) },
-                            onClick = { expanded = false; onKick() },
-                            leadingIcon = {
-                                Icon(
-                                    AppIcons.PersonRemove,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.error
+                        if (canManage) {
+                            if (canSetAdmin) {
+                                DropdownMenuItem(
+                                    text = { Text(if (member.permissionLevel == 2) "取消管理员" else "设置管理员") },
+                                    onClick = { expanded = false; onAdminToggle() },
+                                    leadingIcon = { Icon(AppIcons.AdminPanelSettings, null) }
                                 )
                             }
-                        )
+                            DropdownMenuItem(
+                                text = { Text(if (member.isGag) "取消禁言" else "禁言") },
+                                onClick = { expanded = false; onGag() },
+                                leadingIcon = { Icon(AppIcons.MicOff, null) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("踢出群聊", color = MaterialTheme.colorScheme.error) },
+                                onClick = { expanded = false; onKick() },
+                                leadingIcon = {
+                                    Icon(
+                                        AppIcons.PersonRemove,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }

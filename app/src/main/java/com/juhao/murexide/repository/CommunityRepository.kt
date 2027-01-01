@@ -348,10 +348,11 @@ class CommunityRepository(
         }
     }
 
-    /** 查看自己收藏的文章 (/v1/community/posts/my-collect-list) */
+    /** 查看自己收藏的文章（1.6.46: /v1/community/posts/post-collect-list） */
     suspend fun getMyCollectedPosts(size: Int = 20, page: Int = 1): Result<PostListData> {
         return withContext(Dispatchers.IO) {
             val paths = listOf(
+                "/v1/community/posts/post-collect-list",
                 "/v1/community/posts/my-collect-list",
                 "/v1/community/posts/collect-list"
             )
@@ -1112,7 +1113,7 @@ class CommunityRepository(
                 if (targets.isEmpty()) {
                     return@withContext Result.failure(Exception("请选择至少一个会话"))
                 }
-                val receive = targets.map { target ->
+                val receive = targets.take(10).map { target ->
                     buildJsonObject {
                         put("chatId", target.chatId)
                         put("chatType", target.chatType)
@@ -1128,7 +1129,7 @@ class CommunityRepository(
                     .url("$baseUrl/v1/community/posts/post-forward")
                     .post(requestBody)
                     .header("token", token)
-                    .header("User-Agent", "android 1.6.32")
+                    .header("User-Agent", "android 1.6.46")
                     .build()
     
                 client.newCall(httpRequest).execute().use { response ->
@@ -1148,4 +1149,56 @@ class CommunityRepository(
             }
         }
     }
+
+    /** 1.6.46 取消吧与群聊关联（POST /v1/community/ba/relate-group-cancel） */
+    suspend fun cancelRelateGroup(baId: Int, groupId: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            try {
+                val params = buildJsonObject {
+                    put("baId", baId)
+                    put("groupId", groupId)
+                }
+                val httpRequest = Request.Builder()
+                    .url("$baseUrl/v1/community/ba/relate-group-cancel")
+                    .post(json.encodeToString(params).toRequestBody("application/json".toMediaType()))
+                    .header("token", token)
+                    .build()
+                client.newCall(httpRequest).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                    }
+                    val result = json.decodeFromString<CommonResponse>(response.body.string())
+                    if (result.code == 1) Result.success(true)
+                    else Result.failure(Exception(result.msg.ifEmpty { "取消关联群聊失败" }))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /** 1.6.46 移动文章到其他吧（POST /v1/community/posts/post-move） */
+    suspend fun movePost(postId: Int, targetBaId: Int): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            try {
+                val params = buildJsonObject {
+                    put("id", postId)
+                    put("baId", targetBaId)
+                }
+                val httpRequest = Request.Builder()
+                    .url("$baseUrl/v1/community/posts/post-move")
+                    .post(json.encodeToString(params).toRequestBody("application/json".toMediaType()))
+                    .header("token", token)
+                    .build()
+                client.newCall(httpRequest).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@use Result.failure(Exception("HTTP error: ${response.code}"))
+                    }
+                    val result = json.decodeFromString<CommonResponse>(response.body.string())
+                    if (result.code == 1) Result.success(true)
+                    else Result.failure(Exception(result.msg.ifEmpty { "移动文章失败" }))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 }

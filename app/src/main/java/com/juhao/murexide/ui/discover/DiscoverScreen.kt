@@ -106,7 +106,8 @@ fun DiscoverScreen(
 
     val tabs = listOf(
         DiscoverTab.BOTS to "机器人广场",
-        DiscoverTab.GROUPS to "群聊推荐"
+        DiscoverTab.GROUPS to "群聊推荐",
+        DiscoverTab.LAKESIDE to "湖畔"
     )
     val selectedIndex = tabs.indexOfFirst { it.first == uiState.currentTab }.coerceAtLeast(0)
 
@@ -206,6 +207,11 @@ fun DiscoverScreen(
                 onCategorySelected = viewModel::selectCategory,
                 onRefresh = viewModel::refreshGroups,
                 onGroupClick = openGroup
+            )
+
+            DiscoverTab.LAKESIDE -> LakesideTabContent(
+                token = token,
+                contentPadding = combinedPadding
             )
         }
     }

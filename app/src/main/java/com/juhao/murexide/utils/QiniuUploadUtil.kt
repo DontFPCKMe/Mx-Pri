@@ -120,6 +120,12 @@ class QiniuUploader(
         private const val CONNECTION_TIMEOUT_SECONDS = 60L
         private const val READ_TIMEOUT_SECONDS = 60L
         private const val WRITE_TIMEOUT_SECONDS = 60L
+
+        const val UPLOAD_TYPE_IMAGE = 1
+        const val UPLOAD_TYPE_VIDEO = 2
+        const val UPLOAD_TYPE_FILE = 3
+        const val UPLOAD_TYPE_AUDIO = 4
+        const val UPLOAD_TYPE_STICKER = 5
     }
     
     private val json = Json {
@@ -130,12 +136,13 @@ class QiniuUploader(
         1 -> "/v1/misc/qiniu-token"
         2 -> "/v1/misc/qiniu-token-video"
         3 -> "/v1/misc/qiniu-token2"
+        5 -> "/v1/misc/qiniu-token-sticker"
         else -> "/v1/misc/qiniu-token-audio"
     }
     
     private val defaultUploadHost: String
         get() = when (uploadType) {
-            1 -> IMAGE_DEFAULT_UPLOAD_HOST
+            1, 5 -> IMAGE_DEFAULT_UPLOAD_HOST
             2 -> VIDEO_DEFAULT_UPLOAD_HOST
             3 -> FILE_DEFAULT_UPLOAD_HOST
             else -> AUDIO_DEFAULT_UPLOAD_HOST
@@ -143,7 +150,7 @@ class QiniuUploader(
     
     private val bucket: String
         get() = when (uploadType) {
-            1 -> IMAGE_BUCKET
+            1, 5 -> IMAGE_BUCKET
             2 -> VIDEO_BUCKET
             3 -> FILE_BUCKET
             else -> AUDIO_BUCKET
@@ -151,7 +158,7 @@ class QiniuUploader(
     
     private val allowedExtensions: Set<String>?
         get() = when (uploadType) {
-            1 -> ALLOWED_IMAGE_EXTENSIONS
+            1, 5 -> ALLOWED_IMAGE_EXTENSIONS
             2 -> ALLOWED_VIDEO_EXTENSIONS
             else -> null
         }
@@ -419,7 +426,8 @@ class QiniuUploader(
     
                 val md5 = md5Hex(uploadFile)
                 require(resourceKey == null || Regex("[a-zA-Z0-9_.-]{1,240}").matches(resourceKey))
-                val key = resourceKey ?: if (keyPrefix.isNotEmpty()) "$keyPrefix$md5" else "$md5.$safeExt"
+                val effectivePrefix = keyPrefix.ifEmpty { if (uploadType == UPLOAD_TYPE_STICKER) "sticker/" else "" }
+                val key = resourceKey ?: if (effectivePrefix.isNotEmpty()) "$effectivePrefix$md5.$safeExt" else "$md5.$safeExt"
     
                 val uploadToken = try {
                     getUploadToken()

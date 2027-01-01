@@ -104,6 +104,7 @@ class MyApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        NetworkClient.deviceId = "u:${com.juhao.murexide.utils.DeviceIdProvider.get(this)}"
     
         val plugins = applicationScope.async(Dispatchers.IO) { PluginLoader.load(this@MyApplication) }
         applicationScope.launch {

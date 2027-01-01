@@ -9,6 +9,9 @@ object NetworkClient {
     @Volatile
     internal var customBaseUrl = ""
 
+    @Volatile
+    internal var deviceId = ""
+
     val BASE_URL: String
         get() = customBaseUrl.ifBlank { "https://chat-go.jwzhd.com" }
 
@@ -34,12 +37,26 @@ object NetworkClient {
             url.encodedPath.startsWith(base.encodedPath.trimEnd('/') + "/")
     }
 
+    private fun isYunhuApiHost(url: okhttp3.HttpUrl): Boolean {
+        val baseHost = BASE_URL.toHttpUrlOrNull()?.host
+        return url.host == baseHost || url.host.endsWith(".jwzhd.com")
+    }
+
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .followSslRedirects(false)
         .addInterceptor { chain ->
-            val request = chain.request()
-            if (!request.url.isHttps && !allowsHttp(request.url)) {
+            val original = chain.request()
+            if (!original.url.isHttps && !allowsHttp(original.url)) {
                 throw IOException("仅自定义服务器可使用 HTTP")
+            }
+            val currentDeviceId = deviceId
+            val request = if (currentDeviceId.isNotBlank() &&
+                original.header("Device-Id").isNullOrBlank() &&
+                isYunhuApiHost(original.url)
+            ) {
+                original.newBuilder().header("Device-Id", currentDeviceId).build()
+            } else {
+                original
             }
             chain.proceed(request)
         }

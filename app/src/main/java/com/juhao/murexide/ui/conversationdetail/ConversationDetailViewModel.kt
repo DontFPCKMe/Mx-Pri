@@ -994,6 +994,73 @@ class ConversationDetailViewModel(
         }
     }
 
+    fun cleanCloudMessages() {
+        if (_uiState.value.isCleaningMessages) return
+        _uiState.update { it.copy(isCleaningMessages = true) }
+        viewModelScope.launch {
+            messageRepository.cleanMessages(token, chatId, chatType)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            isCleaningMessages = false,
+                            mediaMessages = emptyList(),
+                            historyAnchorMessageId = null,
+                            hasMoreHistory = false,
+                            message = "已清空云端聊天记录"
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isCleaningMessages = false,
+                            message = error.message ?: "清空云端聊天记录失败"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun shareCardToRecipients(
+        recipients: List<Pair<String, Int>>,
+        onDone: () -> Unit
+    ) {
+        if (_uiState.value.isSharingCard) return
+        _uiState.update { it.copy(isSharingCard = true) }
+        viewModelScope.launch {
+            friendRepository.shareCard(token, chatId, chatType, recipients)
+                .onSuccess {
+                    _uiState.update { it.copy(isSharingCard = false, message = "名片已发送") }
+                    onDone()
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isSharingCard = false,
+                            message = error.message ?: "发送名片失败"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun blockGroupMemberMessages(member: GroupMember) {
+        if (chatType != 2 || member.userId.isBlank()) return
+        viewModelScope.launch {
+            groupRepository.setMessageBlock(token, member.userId, true)
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(message = "已屏蔽 ${member.name} 的群消息，可在群设置中解除")
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(message = error.message ?: "屏蔽成员群消息失败")
+                    }
+                }
+        }
+    }
+
     fun clearMessage() = _uiState.update { it.copy(message = null) }
 
     private companion object {

@@ -239,8 +239,24 @@ fun BotSettingsScreen(
                     "已配置 ${uiState.menus.size} 个快捷菜单"
                 },
                 isTop = false,
-                isBottom = true,
+                isBottom = false,
                 onClick = viewModel::openMenuSheet
+            )
+            SettingsItem(
+                icon = AppIcons.SmartToy,
+                title = "大模型与 MCP 配置",
+                subtitle = if (uiState.original?.isBigModel == true) "已启用大模型托管模式，点击调整模型与 MCP" else "配置大模型托管、提示词与 MCP 工具",
+                isTop = false,
+                isBottom = false,
+                onClick = viewModel::openLlmSheet
+            )
+            SettingsItem(
+                icon = AppIcons.Sync,
+                title = "长连接事件订阅监控",
+                subtitle = "直连 wss://ws.jwzhd.com/subscribe 实时观察机器人推送事件",
+                isTop = false,
+                isBottom = true,
+                onClick = viewModel::openWsMonitorSheet
             )
 
             SettingsGroupHeader("消息订阅")
@@ -364,9 +380,29 @@ fun BotSettingsScreen(
             menus = uiState.menus,
             isLoading = uiState.isLoadingMenus,
             isSubmitting = uiState.isSubmittingMenu,
+            sortDirty = uiState.menuSortDirty,
             onDismiss = viewModel::closeMenuSheet,
+            onMoveMenu = viewModel::moveMenu,
+            onSaveSort = viewModel::saveMenuSort,
             onSaveMenu = viewModel::saveMenu,
             onDeleteMenu = viewModel::deleteMenu
+        )
+    }
+
+    if (uiState.showLlmSheet) {
+        BotLlmConfigSheet(
+            botId = viewModel.botId,
+            initialBigModel = uiState.original?.isBigModel == true,
+            isSaving = uiState.isSavingLlm,
+            onDismiss = viewModel::closeLlmSheet,
+            onSave = viewModel::saveLlmConfig
+        )
+    }
+
+    if (uiState.showWsMonitorSheet) {
+        BotWsSubscribeMonitorSheet(
+            botToken = uiState.botToken,
+            onDismiss = viewModel::closeWsMonitorSheet
         )
     }
 
