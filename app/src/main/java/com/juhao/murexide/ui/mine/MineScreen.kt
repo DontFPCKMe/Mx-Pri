@@ -23,7 +23,6 @@ import androidx.compose.foundation.clickable
 import com.juhao.murexide.repository.UserInfo
 import com.juhao.murexide.ui.components.*
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
-import com.juhao.murexide.ui.settings.ApiKeysActivity
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -144,7 +143,6 @@ fun MineScreen(
                             context = context,
                             token = token,
                             tokenCount = state.userInfo.tokenCount,
-                            isVip = state.userInfo.isVip,
                             initialTab = initialTab
                         )
                     },
@@ -154,9 +152,6 @@ fun MineScreen(
                             token = token,
                             myInviteCode = state.userInfo.invitationCode
                         )
-                    },
-                    onApiKeysClick = {
-                        ApiKeysActivity.start(context = context, token = token)
                     }
                 )
 
@@ -278,8 +273,7 @@ private fun MineContent(
     onMedalsClick: () -> Unit,
     onBlacklistClick: () -> Unit,
     onTokenCenterClick: (Int) -> Unit,
-    onInviteBetaClick: () -> Unit,
-    onApiKeysClick: () -> Unit
+    onInviteBetaClick: () -> Unit
 ) {
     var isPhoneVisible by remember { mutableStateOf(false) }
     var isEmailVisible by remember { mutableStateOf(false) }
@@ -307,7 +301,6 @@ private fun MineContent(
             introduction = introduction,
             onEditProfileClick = onEditProfileClick,
             onAvatarEditClick = onAvatarEditClick,
-            onVipClick = { onTokenCenterClick(1) },
             onCoinClick = onCoinRecordsClick,
             onTokenClick = { onTokenCenterClick(0) },
             modifier = Modifier.padding(horizontal = 16.dp)
@@ -353,8 +346,8 @@ private fun MineContent(
         SettingsGroupHeader("资产与隐私")
         InfoItem(
             icon = AppIcons.SmartToy,
-            title = "AI Token 与 VIP 中心",
-            value = "查看算力余额、VIP 权益与金币兑换订单",
+            title = "AI Token 与金币中心",
+            value = "查看算力余额、流水明细与金币兑换订单",
             endIcon = AppIcons.ChevronRight,
             isTop = true,
             isBottom = false,
@@ -377,15 +370,6 @@ private fun MineContent(
             isTop = false,
             isBottom = false,
             onClick = onInviteBetaClick
-        )
-        InfoItem(
-            icon = AppIcons.Key,
-            title = "个人 API 密钥",
-            value = "创建、查看与撤销个人 API Key",
-            endIcon = AppIcons.ChevronRight,
-            isTop = false,
-            isBottom = false,
-            onClick = onApiKeysClick
         )
         InfoItem(
             icon = AppIcons.WorkspacePremium,
@@ -505,7 +489,6 @@ private fun ProfileCard(
     introduction: String,
     onEditProfileClick: () -> Unit,
     onAvatarEditClick: () -> Unit,
-    onVipClick: () -> Unit = {},
     onCoinClick: () -> Unit = {},
     onTokenClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -612,7 +595,6 @@ private fun ProfileCard(
                     icon = AppIcons.Verified,
                     label = "用户等级",
                     value = if (userInfo.isVip) "会员" else "普通",
-                    onClick = onVipClick,
                     modifier = Modifier.weight(1f)
                 )
 

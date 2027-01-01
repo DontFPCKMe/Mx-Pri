@@ -438,7 +438,7 @@ private fun SettingsHomeScreen(
                     title = "重置引导状态",
                     subtitle = "取消完成状态，下次启动重新显示引导页",
                     isTop = false,
-                    isBottom = false,
+                    isBottom = currentAccount != null,
                     onClick = {
                         scope.launch {
                             settingsStorage.setOnboardingCompleted(false)
@@ -451,15 +451,17 @@ private fun SettingsHomeScreen(
                     }
                 )
             }
-            item {
-                SettingsItem(
-                    icon = AppIcons.Person,
-                    title = "账号",
-                    subtitle = "切换账号、提取 Token、退出登录",
-                    isTop = false,
-                    isBottom = true,
-                    onClick = { onOpenPage(7) }
-                )
+            if (currentAccount == null) {
+                item {
+                    SettingsItem(
+                        icon = AppIcons.Person,
+                        title = "账号",
+                        subtitle = "切换账号、提取 Token、退出登录",
+                        isTop = false,
+                        isBottom = true,
+                        onClick = { onOpenPage(7) }
+                    )
+                }
             }
             item { SettingsGroupHeader("帮助") }
             item {

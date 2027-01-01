@@ -46,22 +46,6 @@ data class WeixinPayParams(
     val paySign: String = ""
 )
 
-@Serializable
-data class VipProductItem(
-    val id: Long,
-    val name: String,
-    val description: String = "",
-    val price: Double = 0.0,
-    val priceOriginal: Double = 0.0,
-    val durationText: String = ""
-)
-
-@Serializable
-data class VipBenefitItem(
-    val title: String,
-    val description: String = "",
-    val iconUrl: String = ""
-)
 
 @Serializable
 data class CoinShopOrderItem(
@@ -74,7 +58,7 @@ data class CoinShopOrderItem(
 )
 
 /**
- * AI Token 算力、VIP 会员与金币商城订单接口（不含广告任务）。
+ * AI Token 算力与金币商城订单接口（不含广告与 VIP 充值接口）。
  */
 class TokenAndVipRepository(
     private val client: OkHttpClient = NetworkClient.okHttpClient,
@@ -171,85 +155,6 @@ class TokenAndVipRepository(
 
     suspend fun checkTokenOrder(token: String, orderId: String, verificationData: String): Result<Int> =
         postJson(token, "/v1/token/order-check", buildJsonObject {
-            put("orderId", orderId)
-            put("verificationData", verificationData)
-        }).map { root -> (root["data"] as? JsonObject)?.intVal("checkStatus") ?: 0 }
-
-    // ---------- VIP (/v1/vip/*) ----------
-
-    suspend fun getVipProducts(token: String, platform: String = "android"): Result<List<VipProductItem>> =
-        postJson(token, "/v1/vip/vip-product-list", buildJsonObject {
-            put("platform", platform)
-        }).map { root ->
-            extractArray(root["data"], "list", "products", "vipProducts").mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                VipProductItem(
-                    id = obj.longVal("id"),
-                    name = obj.str("name", "title").ifBlank { "VIP 套餐" },
-                    description = obj.str("description", "desc", "subTitle"),
-                    price = obj.doubleVal("price"),
-                    priceOriginal = obj.doubleVal("priceOriginal", "originalPrice"),
-                    durationText = obj.str("durationText", "duration", "unit")
-                )
-            }
-        }
-
-    suspend fun getVipBenefits(token: String): Result<List<VipBenefitItem>> =
-        postJson(token, "/v1/vip/vip-benefits-list", JsonObject(emptyMap())).map { root ->
-            extractArray(root["data"], "list", "benefits").mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                VipBenefitItem(
-                    title = obj.str("title", "name").ifBlank { "VIP 权益" },
-                    description = obj.str("description", "desc", "content"),
-                    iconUrl = obj.str("icon", "iconUrl", "image")
-                )
-            }
-        }
-
-    suspend fun createVipOrder(token: String, productId: Long, payChannel: String): Result<String> =
-        postJson(token, "/v1/vip/order-create", buildJsonObject {
-            put("id", productId)
-            put("payChannel", payChannel)
-        }).mapCatching { root ->
-            (root["data"] as? JsonObject)?.str("id", "orderNo", "orderId")
-                ?.takeIf(String::isNotBlank)
-                ?: error("未返回 VIP 订单号")
-        }
-
-    suspend fun getVipAlipayParams(
-        token: String,
-        orderNo: String,
-        amount: Double,
-        description: String
-    ): Result<String> = postJson(token, "/v1/vip/alipay", buildJsonObject {
-        put("orderNo", orderNo)
-        put("amount", amount)
-        put("description", description)
-    }).mapCatching { root ->
-        (root["data"] as? JsonObject)?.str("orderInfo", "order_info")
-            ?.takeIf(String::isNotBlank)
-            ?: error("未返回支付宝支付参数")
-    }
-
-    suspend fun getVipWeixinPayParams(
-        token: String,
-        orderNo: String,
-        amount: Double,
-        description: String
-    ): Result<WeixinPayParams> = postJson(token, "/v1/vip/weixinpay", buildJsonObject {
-        put("orderNo", orderNo)
-        put("amount", amount)
-        put("description", description)
-    }).map { root -> (root["data"] as? JsonObject)?.toWeixinPayParams() ?: WeixinPayParams() }
-
-    suspend fun editVipOrder(token: String, orderId: String, orderStatus: Int): Result<Unit> =
-        postJson(token, "/v1/vip/order-edit", buildJsonObject {
-            put("orderId", orderId)
-            put("orderStatus", orderStatus)
-        }).map { }
-
-    suspend fun checkVipOrder(token: String, orderId: String, verificationData: String): Result<Int> =
-        postJson(token, "/v1/vip/order-check", buildJsonObject {
             put("orderId", orderId)
             put("verificationData", verificationData)
         }).map { root -> (root["data"] as? JsonObject)?.intVal("checkStatus") ?: 0 }

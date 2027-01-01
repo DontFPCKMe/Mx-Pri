@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -28,12 +29,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -85,6 +88,8 @@ fun LakesideTabContent(
     val scope = rememberCoroutineScope()
     val repository = remember { LakesideRepository() }
 
+    var selectedTab by remember { mutableIntStateOf(0) } // 0-推荐, 1-群聊, 2-文章/分区, 3-产品
+    var excludeCommunity by remember { mutableStateOf(false) }
     var cards by remember { mutableStateOf<List<LakesideCard>>(emptyList()) }
     var nextCursor by remember { mutableStateOf("") }
     var hasMore by remember { mutableStateOf(false) }
@@ -112,10 +117,16 @@ fun LakesideTabContent(
         }
         error = null
         val cursorArg = if (loadMore) nextCursor else ""
-        repository.listCards(token = token, cursor = cursorArg, keyword = keyword.trim())
+        repository.listCards(
+            token = token,
+            tab = selectedTab,
+            cursor = cursorArg,
+            keyword = keyword.trim(),
+            excludeCommunity = excludeCommunity
+        )
             .onSuccess { page ->
                 cards = if (loadMore) {
-                    (cards + page.list).distinctBy { it.id }
+                    (cards + page.list).distinctBy { it.id.ifBlank { "${it.type}_${it.sourceId}_${it.title}" } }
                 } else {
                     page.list
                 }
@@ -130,7 +141,7 @@ fun LakesideTabContent(
         isLoadingMore = false
     }
 
-    LaunchedEffect(token) { loadFeed() }
+    LaunchedEffect(token, selectedTab, excludeCommunity) { loadFeed() }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -148,6 +159,12 @@ fun LakesideTabContent(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    CapsuleTabBar(
+                        tabs = listOf("推荐", "群聊", "文章/分区", "产品"),
+                        selectedTabIndex = selectedTab,
+                        onTabSelected = { selectedTab = it },
+                        modifier = Modifier.testTag("lakeside_category_tabs")
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -173,7 +190,8 @@ fun LakesideTabContent(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         FilledTonalButton(
                             onClick = {
@@ -198,6 +216,23 @@ fun LakesideTabContent(
                             onClick = { showBlacklistDialog = true },
                             modifier = Modifier.testTag("lakeside_blacklist_button")
                         ) { Text("屏蔽名单") }
+                    }
+                    if (selectedTab == 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = excludeCommunity,
+                                onClick = { excludeCommunity = !excludeCommunity },
+                                label = { Text("屏蔽社区内容") },
+                                leadingIcon = if (excludeCommunity) {
+                                    { Icon(AppIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                modifier = Modifier.testTag("lakeside_exclude_community_chip")
+                            )
+                        }
                     }
                 }
             }
@@ -238,22 +273,25 @@ fun LakesideTabContent(
                                 .padding(vertical = 48.dp),
                             icon = AppIcons.Explore,
                             title = "暂无湖畔内容",
-                            subtitle = "点击上方「发布」推荐你的群聊、吧、文章或应用"
+                            subtitle = "点击上方「发布」推荐你的群聊、分区、文章或产品"
                         )
                     }
                 }
 
                 else -> {
-                    itemsIndexed(cards, key = { i, c -> "lk_${c.id}_$i" }) { _, card ->
+                    itemsIndexed(cards, key = { i, c -> "lk_${selectedTab}_${c.id}_$i" }) { _, card ->
                         LakesideCardItem(
                             card = card,
                             onClick = {
                                 selectedCard = card
-                                scope.launch {
-                                    repository.getCardDetail(token, card.id)
-                                        .onSuccess { detailed -> selectedCard = detailed }
+                                if (card.id.isNotBlank()) {
+                                    scope.launch {
+                                        repository.getCardDetail(token, card.id)
+                                            .onSuccess { detailed -> selectedCard = detailed }
+                                    }
                                 }
-                            }
+                            },
+                            onOpenBoard = { baId -> BaDetailActivity.start(context, baId) }
                         )
                     }
                     if (hasMore) {
@@ -286,16 +324,33 @@ fun LakesideTabContent(
                     selectedCard = null
                     openLakesideTarget(context, card)
                 },
+                onOpenBoard = { baId ->
+                    selectedCard = null
+                    BaDetailActivity.start(context, baId)
+                },
+                onOpenGroup = { groupId ->
+                    selectedCard = null
+                    ConversationDetailActivity.start(
+                        context = context,
+                        chatId = groupId,
+                        chatType = 2,
+                        chatName = card.displayTitle,
+                        chatAvatar = card.iconUrl
+                    )
+                },
                 onBlockPublisher = {
-                    val pid = card.publisherId
-                    if (pid.isBlank()) {
-                        Toast.makeText(context, "缺少发布者信息", Toast.LENGTH_SHORT).show()
+                    if (card.id.isBlank()) {
+                        Toast.makeText(context, "该卡片无法屏蔽", Toast.LENGTH_SHORT).show()
                         return@LakesideDetailSheet
                     }
                     scope.launch {
-                        repository.blockPublisher(token, pid, card.id)
+                        repository.blockPublisher(token, card.id)
                             .onSuccess {
-                                cards = cards.filterNot { it.publisherId == pid }
+                                cards = if (card.publisherId.isNotBlank()) {
+                                    cards.filterNot { it.publisherId == card.publisherId }
+                                } else {
+                                    cards.filterNot { it.id == card.id }
+                                }
                                 selectedCard = null
                                 Toast.makeText(context, "已屏蔽该发布者", Toast.LENGTH_SHORT).show()
                             }
@@ -353,7 +408,8 @@ fun LakesideTabContent(
 @Composable
 private fun LakesideCardItem(
     card: LakesideCard,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOpenBoard: (Int) -> Unit
 ) {
     val context = LocalContext.current
     Card(
@@ -365,7 +421,7 @@ private fun LakesideCardItem(
             .padding(horizontal = 16.dp, vertical = 6.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (card.bannerUrl.isNotBlank()) {
+            if (card.bannerUrl.isNotBlank() && card.coverMode != 2) {
                 AsyncImage(
                     model = lakesideImageRequest(context, card.bannerUrl),
                     contentDescription = card.displayTitle,
@@ -382,23 +438,56 @@ private fun LakesideCardItem(
                     Spacer(Modifier.width(12.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = card.displayTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val typeLabel = lakesideTypeLabel(card.type)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = card.displayTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (card.mine) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "我的",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     val meta = buildString {
-                        append(typeLabel)
+                        append(lakesideTypeLabel(card.type))
+                        if (card.type == 4 && card.intent in 1..4) {
+                            append(" · ${lakesideIntentLabel(card.intent)}")
+                        }
                         if (card.publisherName.isNotBlank()) append(" · ${card.publisherName}")
-                        if (card.memberCount > 0L) append(" · ${card.memberCount}")
+                        when (card.type) {
+                            1 -> if (card.memberCount > 0L) append(" · ${card.memberCount} 人")
+                            2 -> {
+                                if (card.memberCount > 0L) append(" · ${card.memberCount} 关注")
+                                if (card.postCount > 0L) append(" · ${card.postCount} 文章")
+                            }
+                            3 -> {
+                                if (card.likeCount > 0L) append(" · ${card.likeCount} 赞")
+                                if (card.commentCount > 0L) append(" · ${card.commentCount} 评")
+                            }
+                        }
                     }
                     Text(
                         text = meta,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -412,6 +501,21 @@ private fun LakesideCardItem(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (card.type == 4 && card.boardId > 0 && card.boardName.isNotBlank()) {
+                AssistChip(
+                    onClick = { onOpenBoard(card.boardId) },
+                    label = {
+                        Text(
+                            text = "关联分区：${card.boardName}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(AppIcons.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                )
+            }
         }
     }
 }
@@ -420,6 +524,8 @@ private fun LakesideCardItem(
 private fun LakesideDetailSheet(
     card: LakesideCard,
     onOpenTarget: () -> Unit,
+    onOpenBoard: (Int) -> Unit,
+    onOpenGroup: (String) -> Unit,
     onBlockPublisher: () -> Unit
 ) {
     val context = LocalContext.current
@@ -441,25 +547,66 @@ private fun LakesideDetailSheet(
                     .clip(RoundedCornerShape(18.dp))
             )
         }
-        Text(
-            text = card.displayTitle,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "${lakesideTypeLabel(card.type)}${if (card.publisherName.isNotBlank()) " · 发布者：${card.publisherName}" else ""}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (card.iconUrl.isNotBlank()) {
+                Avatar(url = card.iconUrl, size = 48.dp)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = card.displayTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                val subtitle = buildString {
+                    append(lakesideTypeLabel(card.type))
+                    if (card.type == 4 && card.intent in 1..4) append(" · ${lakesideIntentLabel(card.intent)}")
+                    if (card.publisherName.isNotBlank()) append(" · 发布者：${card.publisherName}")
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
         if (card.caption.isNotBlank()) {
             Text(card.caption, style = MaterialTheme.typography.bodyMedium)
         }
         if (card.introduction.isNotBlank() && card.introduction != card.caption) {
             Text(
                 card.introduction,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (card.description.isNotBlank() && card.description != card.introduction && card.description != card.caption) {
+            Text(
+                card.description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        if (card.about.isNotBlank()) {
+            Text(
+                card.about,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (card.screenshots.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(card.screenshots) { shotUrl ->
+                    AsyncImage(
+                        model = lakesideImageRequest(context, shotUrl),
+                        contentDescription = "产品截图",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(180.dp)
+                            .height(110.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+            }
         }
         if (card.url.isNotBlank()) {
             Text(
@@ -468,6 +615,29 @@ private fun LakesideDetailSheet(
                 color = MaterialTheme.colorScheme.primary
             )
         }
+        if (card.type == 4 && (card.boardId > 0 || card.linkedGroupId.isNotBlank())) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (card.boardId > 0) {
+                    FilledTonalButton(
+                        onClick = { onOpenBoard(card.boardId) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(card.boardName.ifBlank { "查看关联分区" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (card.linkedGroupId.isNotBlank()) {
+                    FilledTonalButton(
+                        onClick = { onOpenGroup(card.linkedGroupId) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("进入关联群聊", maxLines = 1)
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -475,8 +645,8 @@ private fun LakesideDetailSheet(
             Button(
                 onClick = onOpenTarget,
                 modifier = Modifier.weight(1f)
-            ) { Text("查看目标") }
-            if (card.publisherId.isNotBlank()) {
+            ) { Text(if (card.type == 4 && card.url.isNotBlank()) "打开链接" else "查看目标") }
+            if (!card.mine && card.id.isNotBlank()) {
                 OutlinedButton(onClick = onBlockPublisher) { Text("屏蔽发布者") }
             }
         }
@@ -493,19 +663,20 @@ private fun LakesideMineSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0-已发布, 1-审核中, 2-草稿
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 -> api tab=1 (已发布/审核中), 1 -> api tab=2 (草稿箱)
     var items by remember { mutableStateOf<List<LakesideCard>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
     suspend fun loadMine() {
         isLoading = true
-        repository.getMyCards(token, tab = tab)
+        val apiTab = if (selectedTab == 0) 1 else 2
+        repository.getMyCards(token, tab = apiTab)
             .onSuccess { items = it.list }
             .onFailure { Toast.makeText(context, it.message ?: "加载失败", Toast.LENGTH_SHORT).show() }
         isLoading = false
     }
 
-    LaunchedEffect(tab) { loadMine() }
+    LaunchedEffect(selectedTab) { loadMine() }
 
     Column(
         modifier = Modifier
@@ -521,9 +692,9 @@ private fun LakesideMineSheet(
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         CapsuleTabBar(
-            tabs = listOf("已发布", "审核中", "草稿箱"),
-            selectedTabIndex = tab,
-            onTabSelected = { tab = it }
+            tabs = listOf("已发布 / 审核", "草稿箱"),
+            selectedTabIndex = selectedTab,
+            onTabSelected = { selectedTab = it }
         )
         if (isLoading) {
             Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
@@ -539,7 +710,7 @@ private fun LakesideMineSheet(
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(items, key = { i, c -> "mine_${tab}_${c.id}_$i" }) { idx, card ->
+                itemsIndexed(items, key = { i, c -> "mine_${selectedTab}_${c.id}_$i" }) { idx, card ->
                     SettingsGroupSurface(isTop = idx == 0, isBottom = idx == items.lastIndex) {
                         Column(
                             modifier = Modifier
@@ -547,11 +718,31 @@ private fun LakesideMineSheet(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = card.displayTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = card.displayTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val statusBadge = card.reviewStatusText.ifBlank {
+                                    when {
+                                        selectedTab == 1 -> "草稿"
+                                        card.reviewStatus == 1 -> "审核中"
+                                        card.reviewStatus == 2 -> "已驳回"
+                                        card.isPublished -> "已发布"
+                                        else -> lakesideTypeLabel(card.type)
+                                    }
+                                }
+                                Text(
+                                    text = statusBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             if (card.caption.isNotBlank()) {
                                 Text(
                                     text = card.caption,
@@ -570,33 +761,36 @@ private fun LakesideMineSheet(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TextButton(onClick = { onEditCard(card) }) { Text("编辑") }
-                                if (tab == 0) {
+                                if (selectedTab == 0) {
                                     TextButton(onClick = { onOpenCard(card) }) { Text("查看") }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                repository.withdrawCard(token, card.id)
-                                                    .onSuccess {
-                                                        Toast.makeText(context, "已下架", Toast.LENGTH_SHORT).show()
-                                                        loadMine()
-                                                    }
-                                                    .onFailure { Toast.makeText(context, it.message ?: "下架失败", Toast.LENGTH_SHORT).show() }
+                                    if (card.reviewStatus == 1 || card.reviewId.isNotBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.cancelReview(token, card.id, card.reviewId)
+                                                        .onSuccess {
+                                                            Toast.makeText(context, "已撤回审核", Toast.LENGTH_SHORT).show()
+                                                            loadMine()
+                                                        }
+                                                        .onFailure { Toast.makeText(context, it.message ?: "撤回失败", Toast.LENGTH_SHORT).show() }
+                                                }
                                             }
-                                        }
-                                    ) { Text("下架", color = MaterialTheme.colorScheme.error) }
-                                } else if (tab == 1) {
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                repository.cancelReview(token, card.id, card.reviewId)
-                                                    .onSuccess {
-                                                        Toast.makeText(context, "已取消审核", Toast.LENGTH_SHORT).show()
-                                                        loadMine()
-                                                    }
-                                                    .onFailure { Toast.makeText(context, it.message ?: "取消失败", Toast.LENGTH_SHORT).show() }
+                                        ) { Text("撤回审核", color = MaterialTheme.colorScheme.error) }
+                                    }
+                                    if (card.isPublished || card.reviewStatus != 1) {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.withdrawCard(token, card.id)
+                                                        .onSuccess {
+                                                            Toast.makeText(context, "已下架", Toast.LENGTH_SHORT).show()
+                                                            loadMine()
+                                                        }
+                                                        .onFailure { Toast.makeText(context, it.message ?: "下架失败", Toast.LENGTH_SHORT).show() }
+                                                }
                                             }
-                                        }
-                                    ) { Text("撤回审核", color = MaterialTheme.colorScheme.error) }
+                                        ) { Text("下架", color = MaterialTheme.colorScheme.error) }
+                                    }
                                 } else {
                                     TextButton(
                                         onClick = {
@@ -630,12 +824,21 @@ private fun LakesideComposeSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var type by remember { mutableIntStateOf(initialCard?.type ?: 1) } // 1-群,2-吧,3-文章,4-外部链接/应用
+    var type by remember { mutableIntStateOf(initialCard?.type ?: 1) } // 1-群, 2-分区/吧, 3-文章, 4-产品
     var sourceId by remember { mutableStateOf(initialCard?.sourceId.orEmpty()) }
-    var name by remember { mutableStateOf(initialCard?.title.orEmpty()) }
     var caption by remember { mutableStateOf(initialCard?.caption.orEmpty()) }
+    var coverMode by remember { mutableIntStateOf(initialCard?.coverMode?.takeIf { it in 1..2 } ?: 1) }
+
+    // Type 4 (产品) fields
+    var name by remember { mutableStateOf(initialCard?.title.orEmpty()) }
     var introduction by remember { mutableStateOf(initialCard?.introduction.orEmpty()) }
+    var description by remember { mutableStateOf(initialCard?.description.orEmpty()) }
     var url by remember { mutableStateOf(initialCard?.url.orEmpty()) }
+    var intent by remember { mutableIntStateOf(initialCard?.intent?.takeIf { it in 1..4 } ?: 1) }
+    var linkedGroupId by remember { mutableStateOf(initialCard?.linkedGroupId.orEmpty()) }
+    var linkedBaIdText by remember {
+        mutableStateOf(initialCard?.linkedBaId?.takeIf { it > 0 }?.toString().orEmpty())
+    }
     var isSubmitting by remember { mutableStateOf(false) }
 
     var sourceOptions by remember { mutableStateOf<List<LakesideSourceOption>>(emptyList()) }
@@ -669,7 +872,7 @@ private fun LakesideComposeSheet(
             fontWeight = FontWeight.SemiBold
         )
         CapsuleTabBar(
-            tabs = listOf("群聊", "社区吧", "文章", "应用/网页"),
+            tabs = listOf("群聊", "分区", "文章", "产品"),
             selectedTabIndex = (type - 1).coerceIn(0, 3),
             onTabSelected = { type = it + 1 }
         )
@@ -679,15 +882,18 @@ private fun LakesideComposeSheet(
                 Text("正在加载可选来源...", style = MaterialTheme.typography.bodySmall)
             } else if (sourceOptions.isNotEmpty()) {
                 Text("选择来源：", style = MaterialTheme.typography.labelMedium)
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    sourceOptions.take(3).forEach { opt ->
-                        AssistChip(
+                    items(sourceOptions, key = { "${it.type}_${it.id}" }) { opt ->
+                        FilterChip(
+                            selected = sourceId == opt.id,
                             onClick = {
                                 sourceId = opt.id
-                                if (name.isBlank()) name = opt.name
+                                if (caption.isBlank() && opt.subtitle.isNotBlank()) {
+                                    caption = opt.subtitle.take(80)
+                                }
                             },
                             label = {
                                 Text(
@@ -703,53 +909,126 @@ private fun LakesideComposeSheet(
             OutlinedTextField(
                 value = sourceId,
                 onValueChange = { sourceId = it },
-                label = { Text("关联 ID (群ID / 吧ID / 文章ID)") },
+                label = {
+                    Text(
+                        when (type) {
+                            1 -> "群聊 ID"
+                            2 -> "分区（吧）ID"
+                            else -> "文章 ID"
+                        }
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-        }
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("标题 / 名称") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = caption,
-            onValueChange = { caption = it },
-            label = { Text("推荐语 (Caption)") },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = introduction,
-            onValueChange = { introduction = it },
-            label = { Text("详细介绍（可选）") },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth()
-        )
-        if (type == 4) {
+            OutlinedTextField(
+                value = caption,
+                onValueChange = { caption = it },
+                label = { Text("推荐语 (Caption)") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("封面模式：", style = MaterialTheme.typography.labelMedium)
+                FilterChip(
+                    selected = coverMode == 1,
+                    onClick = { coverMode = 1 },
+                    label = { Text("图文封面") }
+                )
+                FilterChip(
+                    selected = coverMode == 2,
+                    onClick = { coverMode = 2 },
+                    label = { Text("无封面标题") }
+                )
+            }
+        } else {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("产品名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("发布意图：", style = MaterialTheme.typography.labelMedium)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf(1, 2, 3, 4)) { intentVal ->
+                    FilterChip(
+                        selected = intent == intentVal,
+                        onClick = { intent = intentVal },
+                        label = { Text(lakesideIntentLabel(intentVal)) }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = introduction,
+                onValueChange = { introduction = it },
+                label = { Text("一句话简介") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("产品详细介绍") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("目标链接 (https://...)") },
+                label = { Text("产品链接 (https://...，可选)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = linkedGroupId,
+                    onValueChange = { linkedGroupId = it },
+                    label = { Text("关联群 ID（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = linkedBaIdText,
+                    onValueChange = { linkedBaIdText = it.filter(Char::isDigit) },
+                    label = { Text("关联分区 ID（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         val buildInput = {
             LakesidePublishInput(
                 id = initialCard?.id.orEmpty(),
                 type = type,
-                sourceId = sourceId.trim(),
+                sourceId = if (type in 1..3) sourceId.trim() else "",
                 caption = caption.trim(),
+                coverMode = coverMode,
                 name = name.trim(),
                 introduction = introduction.trim(),
-                url = url.trim()
+                description = description.trim(),
+                url = url.trim(),
+                intent = intent,
+                icon = initialCard?.iconUrl.orEmpty(),
+                banner = initialCard?.bannerUrl.orEmpty(),
+                screenshots = initialCard?.screenshots.orEmpty(),
+                groupId = linkedGroupId.trim(),
+                baId = linkedBaIdText.toIntOrNull() ?: 0
             )
+        }
+
+        val canPublish = if (type in 1..3) {
+            sourceId.isNotBlank()
+        } else {
+            name.isNotBlank()
         }
 
         Row(
@@ -774,7 +1053,7 @@ private fun LakesideComposeSheet(
             ) { Text("存为草稿") }
 
             Button(
-                enabled = !isSubmitting && (caption.isNotBlank() || name.isNotBlank()),
+                enabled = !isSubmitting && canPublish,
                 onClick = {
                     scope.launch {
                         isSubmitting = true
@@ -866,14 +1145,21 @@ private fun LakesideBlacklistDialog(
 
 private fun lakesideTypeLabel(type: Int): String = when (type) {
     1 -> "推荐群聊"
-    2 -> "社区吧"
+    2 -> "社区分区"
     3 -> "精选文章"
-    4 -> "应用 / 网页"
+    4 -> "产品推荐"
     else -> "湖畔推荐"
 }
 
+private fun lakesideIntentLabel(intent: Int): String = when (intent) {
+    1 -> "分享作品"
+    2 -> "招募内测"
+    3 -> "寻找合作"
+    4 -> "征集反馈"
+    else -> "产品推荐"
+}
+
 private fun openLakesideTarget(context: Context, card: LakesideCard) {
-    if (card.intent.isNotBlank() && UrlSchemeHandler.handle(context, card.intent)) return
     when (card.type) {
         1 -> if (card.sourceId.isNotBlank()) {
             ConversationDetailActivity.start(
@@ -898,9 +1184,23 @@ private fun openLakesideTarget(context: Context, card: LakesideCard) {
         if (!UrlSchemeHandler.handle(context, card.url)) {
             BrowserLauncher.open(context, card.url)
         }
-    } else {
-        Toast.makeText(context, "该卡片未提供可跳转目标", Toast.LENGTH_SHORT).show()
+        return
     }
+    if (card.linkedGroupId.isNotBlank()) {
+        ConversationDetailActivity.start(
+            context = context,
+            chatId = card.linkedGroupId,
+            chatType = 2,
+            chatName = card.displayTitle,
+            chatAvatar = card.iconUrl
+        )
+        return
+    }
+    if (card.boardId > 0) {
+        BaDetailActivity.start(context, card.boardId)
+        return
+    }
+    Toast.makeText(context, "该卡片未提供可跳转目标", Toast.LENGTH_SHORT).show()
 }
 
 private fun lakesideImageRequest(context: Context, url: String): ImageRequest {

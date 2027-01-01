@@ -142,7 +142,6 @@ fun ActionControl(
                 add("action_change_pin")
             }
             add("action_text_display")
-            add("action_stt_api")
             add("action_screenshot")
         }
     }
@@ -338,22 +337,6 @@ fun ActionControl(
                 onClick = {
                     context.startActivity(
                         Intent(context, SettingsActivity::class.java).putExtra("page", 12)
-                    )
-                }
-            )
-        }
-        item {
-            SettingsItem(
-                icon = AppIcons.GraphicEq,
-                title = "语音转文字设置",
-                subtitle = "配置语音消息与语音输入转文字所接入的 API",
-                isTop = false,
-                isBottom = false,
-                id = "action_stt_api",
-                highlightId = highlightId,
-                onClick = {
-                    context.startActivity(
-                        Intent(context, SettingsActivity::class.java).putExtra("page", 13)
                     )
                 }
             )

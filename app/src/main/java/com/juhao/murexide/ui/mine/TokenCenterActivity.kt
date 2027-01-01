@@ -29,10 +29,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,8 +58,6 @@ import com.juhao.murexide.repository.CoinShopOrderItem
 import com.juhao.murexide.repository.TokenAndVipRepository
 import com.juhao.murexide.repository.TokenProductItem
 import com.juhao.murexide.repository.TokenRecordItem
-import com.juhao.murexide.repository.VipBenefitItem
-import com.juhao.murexide.repository.VipProductItem
 import com.juhao.murexide.ui.components.AppLoadingIndicator
 import com.juhao.murexide.ui.components.Avatar
 import com.juhao.murexide.ui.components.CapsuleTabBar
@@ -85,7 +81,6 @@ class TokenCenterActivity : ComponentActivity() {
 
         val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
         val tokenCount = intent.getDoubleExtra(EXTRA_TOKEN_COUNT, 0.0)
-        val isVip = intent.getBooleanExtra(EXTRA_IS_VIP, false)
         val initialTab = intent.getIntExtra(EXTRA_INITIAL_TAB, 0)
 
         setContent {
@@ -93,7 +88,6 @@ class TokenCenterActivity : ComponentActivity() {
                 TokenCenterScreen(
                     initialToken = token,
                     tokenCount = tokenCount,
-                    isVip = isVip,
                     initialTab = initialTab,
                     onBack = { finish() }
                 )
@@ -104,21 +98,18 @@ class TokenCenterActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_TOKEN = "extra_token"
         private const val EXTRA_TOKEN_COUNT = "extra_token_count"
-        private const val EXTRA_IS_VIP = "extra_is_vip"
         private const val EXTRA_INITIAL_TAB = "extra_initial_tab"
 
         fun start(
             context: Context,
             token: String,
             tokenCount: Double = 0.0,
-            isVip: Boolean = false,
             initialTab: Int = 0
         ) {
             context.startActivity(
                 Intent(context, TokenCenterActivity::class.java).apply {
                     putExtra(EXTRA_TOKEN, token)
                     putExtra(EXTRA_TOKEN_COUNT, tokenCount)
-                    putExtra(EXTRA_IS_VIP, isVip)
                     putExtra(EXTRA_INITIAL_TAB, initialTab)
                 }
             )
@@ -131,7 +122,6 @@ class TokenCenterActivity : ComponentActivity() {
 private fun TokenCenterScreen(
     initialToken: String,
     tokenCount: Double,
-    isVip: Boolean,
     initialTab: Int,
     onBack: () -> Unit
 ) {
@@ -144,14 +134,12 @@ private fun TokenCenterScreen(
     }
 
     var token by remember { mutableStateOf(initialToken) }
-    var selectedTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var selectedTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
 
     var tokenProducts by remember { mutableStateOf<List<TokenProductItem>>(emptyList()) }
     var tokenRecords by remember { mutableStateOf<List<TokenRecordItem>>(emptyList()) }
-    var vipBenefits by remember { mutableStateOf<List<VipBenefitItem>>(emptyList()) }
-    var vipProducts by remember { mutableStateOf<List<VipProductItem>>(emptyList()) }
     var coinOrders by remember { mutableStateOf<List<CoinShopOrderItem>>(emptyList()) }
 
     var orderResultDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -177,10 +165,6 @@ private fun TokenCenterScreen(
                 repository.getTokenRecords(activeToken).onSuccess { tokenRecords = it }
             }
             1 -> {
-                repository.getVipBenefits(activeToken).onSuccess { vipBenefits = it }
-                repository.getVipProducts(activeToken).onSuccess { vipProducts = it }
-            }
-            2 -> {
                 repository.getCoinShopOrderList(activeToken).onSuccess { coinOrders = it }
             }
         }
@@ -198,7 +182,7 @@ private fun TokenCenterScreen(
     }
 
     StyledScaffold(
-        title = { Text("算力与会员中心") },
+        title = { Text("算力与金币中心") },
         navigationIcon = {
             IconButton(
                 onClick = onBack,
@@ -209,7 +193,7 @@ private fun TokenCenterScreen(
         },
         extraContent = {
             CapsuleTabBar(
-                tabs = listOf("AI Token", "VIP 会员", "金币订单"),
+                tabs = listOf("AI Token", "金币订单"),
                 selectedTabIndex = selectedTab,
                 onTabSelected = { selectedTab = it },
                 modifier = Modifier.padding(vertical = 8.dp)
@@ -223,7 +207,7 @@ private fun TokenCenterScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (isLoading && tokenProducts.isEmpty() && vipProducts.isEmpty() && coinOrders.isEmpty()) {
+            if (isLoading && tokenProducts.isEmpty() && coinOrders.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     AppLoadingIndicator()
                 }
@@ -377,139 +361,6 @@ private fun TokenCenterScreen(
                         }
 
                         1 -> {
-                            item {
-                                BalanceHeaderCard(
-                                    title = "会员状态",
-                                    value = if (isVip) "云湖 VIP 会员" else "普通用户",
-                                    subtitle = "支持查询 VIP 权益、套餐及创建订单"
-                                )
-                            }
-                            if (vipBenefits.isNotEmpty()) {
-                                item { SettingsGroupHeader("VIP 专属权益") }
-                                itemsIndexed(vipBenefits, key = { i, _ -> "vb_$i" }) { idx, b ->
-                                    SettingsGroupSurface(
-                                        isTop = idx == 0,
-                                        isBottom = idx == vipBenefits.lastIndex
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = AppIcons.WorkspacePremium,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = b.title,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                                if (b.description.isNotBlank()) {
-                                                    Text(
-                                                        text = b.description,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            item { SettingsGroupHeader("VIP 套餐") }
-                            if (vipProducts.isEmpty()) {
-                                item { EmptySectionHint("暂未获取到 VIP 套餐") }
-                            } else {
-                                itemsIndexed(vipProducts, key = { _, p -> "vp_${p.id}" }) { idx, item ->
-                                    SettingsGroupSurface(
-                                        isTop = idx == 0,
-                                        isBottom = idx == vipProducts.lastIndex
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 20.dp, vertical = 14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = item.name,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                    if (item.description.isNotBlank()) {
-                                                        Text(
-                                                            text = item.description,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "¥${formatPrice(item.price)}",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        scope.launch {
-                                                            val t = resolveToken()
-                                                            repository.createVipOrder(t, item.id, "alipay")
-                                                                .onSuccess { orderNo ->
-                                                                    val ali = repository.getVipAlipayParams(
-                                                                        t, orderNo, item.price, item.name
-                                                                    ).getOrNull()
-                                                                    pendingOrderSummary = orderNo
-                                                                    orderResultDialog = "VIP 支付宝订单已创建" to
-                                                                        "订单号：$orderNo\n套餐：${item.name}\n金额：¥${formatPrice(item.price)}\n${if (!ali.isNullOrBlank()) "已拉取支付宝支付签名参数" else "请前往官方端完成支付"}"
-                                                                }
-                                                                .onFailure { e ->
-                                                                    Toast.makeText(context, e.message ?: "下单失败", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                ) { Text("支付宝下单") }
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        scope.launch {
-                                                            val t = resolveToken()
-                                                            repository.createVipOrder(t, item.id, "weixin")
-                                                                .onSuccess { orderNo ->
-                                                                    val wx = repository.getVipWeixinPayParams(
-                                                                        t, orderNo, item.price, item.name
-                                                                    ).getOrNull()
-                                                                    pendingOrderSummary = orderNo
-                                                                    orderResultDialog = "VIP 微信订单已创建" to
-                                                                        "订单号：$orderNo\n套餐：${item.name}\n金额：¥${formatPrice(item.price)}\n预付单：${wx?.prepayId?.ifBlank { "已生成" } ?: "已创建"}"
-                                                                }
-                                                                .onFailure { e ->
-                                                                    Toast.makeText(context, e.message ?: "下单失败", Toast.LENGTH_SHORT).show()
-                                                                }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                ) { Text("微信下单") }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        2 -> {
                             item { SettingsGroupHeader("金币商城兑换记录") }
                             if (coinOrders.isEmpty()) {
                                 item {

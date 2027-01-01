@@ -6,7 +6,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -25,7 +24,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 @Serializable
 data class LakesideCard(
     val id: String,
-    val type: Int = 1,
+    val type: Int = 1, // 1-群聊, 2-分区/吧, 3-文章, 4-产品
     val sourceId: String = "",
     val title: String = "",
     val caption: String = "",
@@ -33,22 +32,33 @@ data class LakesideCard(
     val about: String = "",
     val description: String = "",
     val url: String = "",
-    val intent: String = "",
+    val intent: Int = 0, // 产品发布意图: 1-分享作品, 2-招募内测, 3-寻找合作, 4-征集反馈
     val iconUrl: String = "",
     val bannerUrl: String = "",
-    val coverMode: Int = 1,
+    val coverMode: Int = 1, // 1-文本/图文封面, 2-无封面标题
     val screenshots: List<String> = emptyList(),
     val publisherId: String = "",
     val publisherName: String = "",
     val publisherAvatar: String = "",
     val publishTime: Long = 0L,
+    val mine: Boolean = false,
     val isPublished: Boolean = false,
     val reviewStatus: Int = 0,
     val reviewStatusText: String = "",
     val reviewId: String = "",
     val rejectReason: String = "",
     val memberCount: Long = 0L,
-    val sourceName: String = ""
+    val postCount: Long = 0L,
+    val likeCount: Long = 0L,
+    val commentCount: Long = 0L,
+    val sourceName: String = "",
+    val boardId: Int = 0,
+    val boardName: String = "",
+    val boardAvatar: String = "",
+    val boardMemberCount: Long = 0L,
+    val boardPostCount: Long = 0L,
+    val linkedGroupId: String = "",
+    val linkedBaId: Int = 0
 ) {
     val displayTitle: String
         get() = title.ifBlank { sourceName }.ifBlank { caption.take(24) }.ifBlank { "湖畔卡片 #$id" }
@@ -80,19 +90,21 @@ data class LakesideBlockedPublisher(
 
 data class LakesidePublishInput(
     val id: String = "",
-    val type: Int = 1,
+    val type: Int = 1, // 1-群聊, 2-分区/吧, 3-文章, 4-产品
     val sourceId: String = "",
     val caption: String = "",
-    val coverMode: Int = 1,
+    val coverMode: Int = 1, // 1-图文封面, 2-无封面标题
     val name: String = "",
     val introduction: String = "",
     val about: String = "",
     val description: String = "",
     val url: String = "",
-    val intent: String = "",
+    val intent: Int = 1, // 1-分享作品, 2-招募内测, 3-寻找合作, 4-征集反馈
     val icon: String = "",
     val banner: String = "",
-    val screenshots: List<String> = emptyList()
+    val screenshots: List<String> = emptyList(),
+    val groupId: String = "",
+    val baId: Int = 0
 )
 
 class LakesideRepository(
@@ -129,6 +141,11 @@ class LakesideRepository(
             }
         }
 
+    /**
+     * 获取湖畔推荐列表（公开接口：POST /v1/lakeside/list?postPreview=1）
+     * @param tab 0-推荐, 1-群聊, 2-文章/分区, 3-产品
+     * @param excludeCommunity 是否仅展示文章/分区（false-不仅展示, true-仅展示）
+     */
     suspend fun listCards(
         token: String,
         tab: Int = 0,
@@ -138,14 +155,13 @@ class LakesideRepository(
         excludeCommunity: Boolean = false
     ): Result<LakesideFeedPage> = postJson(
         token = token,
-        path = "/v1/lakeside/list",
+        path = "/v1/lakeside/list?postPreview=1",
         payload = buildJsonObject {
             put("tab", tab)
             put("cursor", cursor)
-            put("keyword", keyword)
+            if (keyword.isNotBlank()) put("keyword", keyword)
             put("size", size)
             put("excludeCommunity", excludeCommunity)
-            put("postPreview", "1")
         }
     ).map { root ->
         val data = root["data"] as? JsonObject
@@ -161,7 +177,6 @@ class LakesideRepository(
         path = "/v1/lakeside/detail",
         payload = buildJsonObject {
             put("id", id)
-            put("lakeId", id)
         }
     ).mapCatching { root ->
         val data = (root["data"] as? JsonObject) ?: error("卡片详情为空")
@@ -169,9 +184,13 @@ class LakesideRepository(
         target.toLakesideCard() ?: error("卡片数据解析失败")
     }
 
+    /**
+     * 获取我的湖畔内容（POST /v1/lakeside/mine）
+     * @param tab 1-已发布/审核中, 2-草稿箱
+     */
     suspend fun getMyCards(
         token: String,
-        tab: Int = 0,
+        tab: Int = 1,
         page: Int = 1,
         size: Int = 50
     ): Result<LakesideFeedPage> = postJson(
@@ -202,7 +221,6 @@ class LakesideRepository(
             "/v1/lakeside/cancel-review",
             buildJsonObject {
                 put("id", lakeId)
-                put("lakeId", lakeId)
                 if (reviewId.isNotBlank()) put("reviewId", reviewId)
             }
         ).map { }
@@ -213,7 +231,6 @@ class LakesideRepository(
             "/v1/lakeside/withdraw",
             buildJsonObject {
                 put("id", lakeId)
-                put("lakeId", lakeId)
             }
         ).map { }
 
@@ -223,29 +240,49 @@ class LakesideRepository(
             "/v1/lakeside/delete-draft",
             buildJsonObject {
                 put("id", lakeId)
-                put("lakeId", lakeId)
             }
         ).map { }
 
     suspend fun getOwnedGroups(token: String, page: Int = 1, size: Int = 20): Result<List<LakesideSourceOption>> =
-        fetchSources(token, "/v1/lakeside/owned-groups", page, size, sourceType = 1)
+        postJson(
+            token = token,
+            path = "/v1/lakeside/owned-groups",
+            payload = buildJsonObject {
+                put("page", page)
+                put("size", size)
+            }
+        ).map { root -> parseSourceOptions(root, sourceType = 1) }
 
+    /** 获取当前用户可推荐的社区分区/吧（官方客户端使用 /v1/community/ba/following-ba-list, typ=3） */
     suspend fun getOwnedBas(token: String, page: Int = 1, size: Int = 20): Result<List<LakesideSourceOption>> =
-        fetchSources(token, "/v1/lakeside/ba", page, size, sourceType = 2)
+        postJson(
+            token = token,
+            path = "/v1/community/ba/following-ba-list",
+            payload = buildJsonObject {
+                put("typ", 3)
+                put("page", page)
+                put("size", size)
+            }
+        ).map { root -> parseSourceOptions(root, sourceType = 2) }
 
+    /** 获取当前用户已发布的文章列表（官方客户端使用 /v1/community/posts/my-post-list） */
     suspend fun getOwnedPosts(token: String, page: Int = 1, size: Int = 20): Result<List<LakesideSourceOption>> =
-        fetchSources(token, "/v1/lakeside/posts", page, size, sourceType = 3)
+        postJson(
+            token = token,
+            path = "/v1/community/posts/my-post-list",
+            payload = buildJsonObject {
+                put("page", page)
+                put("size", size)
+            }
+        ).map { root -> parseSourceOptions(root, sourceType = 3) }
 
-    suspend fun blockPublisher(token: String, publisherId: String, lakeId: String = ""): Result<Unit> =
+    /** 屏蔽卡片发布者（官方接口仅接收 {"id": lakeId}） */
+    suspend fun blockPublisher(token: String, lakeId: String): Result<Unit> =
         postJson(
             token,
             "/v1/lakeside/block",
             buildJsonObject {
-                put("publisherId", publisherId)
-                if (lakeId.isNotBlank()) {
-                    put("id", lakeId)
-                    put("lakeId", lakeId)
-                }
+                put("id", lakeId)
             }
         ).map { }
 
@@ -279,28 +316,16 @@ class LakesideRepository(
             }
         }
 
-    private suspend fun fetchSources(
-        token: String,
-        path: String,
-        page: Int,
-        size: Int,
-        sourceType: Int
-    ): Result<List<LakesideSourceOption>> = postJson(
-        token = token,
-        path = path,
-        payload = buildJsonObject {
-            put("page", page)
-            put("size", size)
-        }
-    ).map { root ->
+    private fun parseSourceOptions(root: JsonObject, sourceType: Int): List<LakesideSourceOption> {
         val data = root["data"] as? JsonObject
-        extractArray(data, "list", "groups", "bas", "posts", "items").mapNotNull { el ->
+        val arr = extractArray(data, "list", "groups", "bas", "posts", "items")
+        return arr.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
-            val id = obj.str("groupId", "baId", "postId", "id")
+            val id = obj.str("chatId", "groupId", "baId", "postId", "id")
             if (id.isBlank()) return@mapNotNull null
-            val name = obj.str("name", "title", "baName", "groupName").ifBlank { id }
-            val avatar = obj.str("avatarUrl", "avatar", "icon", "cover")
-            val sub = obj.str("introduction", "desc", "summary", "baName")
+            val name = obj.str("nickname", "name", "title", "baName", "groupName").ifBlank { id }
+            val avatar = obj.str("avatarUrl", "avatar", "coverUrl", "icon", "cover")
+            val sub = obj.str("introduction", "desc", "summary", "baName", "content")
             LakesideSourceOption(id = id, name = name, avatarUrl = avatar, subtitle = sub, type = sourceType)
         }
     }
@@ -308,27 +333,29 @@ class LakesideRepository(
     private fun buildPublishPayload(input: LakesidePublishInput): JsonObject = buildJsonObject {
         if (input.id.isNotBlank()) {
             put("id", input.id)
-            put("lakeId", input.id)
         }
         put("type", input.type)
-        if (input.sourceId.isNotBlank()) {
+        if (input.type in 1..3 && input.sourceId.isNotBlank()) {
             put("sourceId", input.sourceId)
         }
         put("content", buildJsonObject {
-            put("caption", input.caption.trim())
-            put("coverMode", input.coverMode)
-            if (input.name.isNotBlank()) put("name", input.name.trim())
-            if (input.introduction.isNotBlank()) put("introduction", input.introduction.trim())
-            if (input.about.isNotBlank()) put("about", input.about.trim())
-            if (input.description.isNotBlank()) put("description", input.description.trim())
-            if (input.url.isNotBlank()) put("url", input.url.trim())
-            if (input.intent.isNotBlank()) put("intent", input.intent.trim())
-            if (input.icon.isNotBlank()) put("icon", input.icon.trim())
-            if (input.banner.isNotBlank()) put("banner", input.banner.trim())
-            if (input.screenshots.isNotEmpty()) {
+            if (input.type == 4) {
+                put("name", input.name.trim())
+                put("introduction", input.introduction.trim())
+                put("description", input.description.trim().ifBlank { input.caption.trim() })
+                if (input.about.isNotBlank()) put("about", input.about.trim())
+                put("url", input.url.trim())
+                put("intent", input.intent.coerceIn(1, 4))
+                put("icon", input.icon.trim())
+                put("banner", input.banner.trim())
                 put("screenshots", buildJsonArray {
                     input.screenshots.filter(String::isNotBlank).forEach { add(it.trim()) }
                 })
+                if (input.groupId.isNotBlank()) put("groupId", input.groupId.trim())
+                if (input.baId > 0) put("baId", input.baId)
+            } else {
+                put("caption", input.caption.trim())
+                put("coverMode", input.coverMode.coerceIn(1, 2))
             }
         })
     }
@@ -337,6 +364,7 @@ class LakesideRepository(
         val id = str("id", "lakeId")
         val contentObj = this["content"] as? JsonObject
         val sourceObj = this["source"] as? JsonObject
+        val boardObj = this["board"] as? JsonObject
         val publisherObj = this["publisher"] as? JsonObject
         if (id.isBlank() && contentObj == null && sourceObj == null) return null
 
@@ -345,45 +373,71 @@ class LakesideRepository(
             .orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
 
-        val sourceName = sourceObj?.str("name", "title", "groupName", "baName").orEmpty()
+        val type = intVal("type").takeIf { it > 0 } ?: 1
+        val sourceName = sourceObj?.str("nickname", "name", "title", "groupName", "baName").orEmpty()
         val title = contentObj?.str("name", "title").orEmpty()
             .ifBlank { str("title", "name") }
             .ifBlank { sourceName }
         val caption = contentObj?.str("caption").orEmpty().ifBlank { str("caption") }
-        val intro = contentObj?.str("introduction", "description", "about").orEmpty()
+        val intro = contentObj?.str("introduction").orEmpty()
             .ifBlank { sourceObj?.str("introduction", "summary", "content").orEmpty() }
+        val description = contentObj?.str("description").orEmpty()
         val icon = contentObj?.str("icon").orEmpty()
-            .ifBlank { sourceObj?.str("avatarUrl", "avatar", "icon", "cover").orEmpty() }
+            .ifBlank { sourceObj?.str("avatarUrl", "avatar", "senderAvatar", "icon").orEmpty() }
         val banner = contentObj?.str("banner").orEmpty()
+            .ifBlank { sourceObj?.str("coverUrl", "cover", "banner").orEmpty() }
             .ifBlank { screenshots.firstOrNull().orEmpty() }
-            .ifBlank { sourceObj?.str("cover", "banner").orEmpty() }
+
+        val parsedSourceId = str("sourceId")
+            .ifBlank { sourceObj?.str("chatId", "groupId", "id", "baId", "postId").orEmpty() }
+
+        val boardId = boardObj?.intVal("id", "baId")?.takeIf { it > 0 }
+            ?: contentObj?.intVal("baId")?.takeIf { it > 0 }
+            ?: sourceObj?.intVal("baId")?.takeIf { it > 0 }
+            ?: 0
 
         return LakesideCard(
             id = id.ifBlank { str("reviewId") },
-            type = intVal("type").takeIf { it > 0 } ?: 1,
-            sourceId = str("sourceId").ifBlank { sourceObj?.str("id", "groupId", "baId", "postId").orEmpty() },
+            type = type,
+            sourceId = parsedSourceId,
             title = title,
             caption = caption,
             introduction = intro,
             about = contentObj?.str("about").orEmpty(),
-            description = contentObj?.str("description").orEmpty(),
+            description = description,
             url = contentObj?.str("url").orEmpty().ifBlank { str("url") },
-            intent = contentObj?.str("intent").orEmpty().ifBlank { str("intent") },
+            intent = contentObj?.intVal("intent")?.takeIf { it > 0 } ?: intVal("intent"),
             iconUrl = icon,
             bannerUrl = banner,
-            coverMode = contentObj?.intVal("coverMode")?.takeIf { it > 0 } ?: 1,
+            coverMode = contentObj?.intVal("coverMode")?.takeIf { it in 1..2 } ?: 1,
             screenshots = screenshots,
-            publisherId = publisherObj?.str("userId", "id").orEmpty().ifBlank { str("publisherId") },
-            publisherName = publisherObj?.str("nickname", "name").orEmpty().ifBlank { str("publisherName") },
-            publisherAvatar = publisherObj?.str("avatarUrl", "avatar").orEmpty(),
+            publisherId = publisherObj?.str("userId", "id").orEmpty()
+                .ifBlank { str("publisherId") }
+                .ifBlank { sourceObj?.str("senderId", "createBy").orEmpty() },
+            publisherName = publisherObj?.str("nickname", "name").orEmpty()
+                .ifBlank { str("publisherName") }
+                .ifBlank { sourceObj?.str("senderNickname").orEmpty() },
+            publisherAvatar = publisherObj?.str("avatarUrl", "avatar").orEmpty()
+                .ifBlank { sourceObj?.str("senderAvatar").orEmpty() },
             publishTime = longVal("publishTime", "updateTime", "createTime"),
+            mine = boolVal("mine") ?: false,
             isPublished = boolVal("isPublished", "is_published") ?: false,
             reviewStatus = intVal("reviewStatus", "review_status"),
-            reviewStatusText = str("reviewStatusText", "reviewStatusStr", "reviewStatus"),
+            reviewStatusText = str("reviewStatusText", "reviewStatusStr"),
             reviewId = str("reviewId", "review_id"),
             rejectReason = str("rejectReason", "reject_reason"),
-            memberCount = sourceObj?.longVal("headcount", "memberCount", "members", "viewCount") ?: 0L,
-            sourceName = sourceName
+            memberCount = sourceObj?.longVal("headcount", "memberNum", "memberCount", "members") ?: 0L,
+            postCount = sourceObj?.longVal("postNum", "postCount") ?: 0L,
+            likeCount = sourceObj?.longVal("likeNum", "likeCount") ?: 0L,
+            commentCount = sourceObj?.longVal("commentNum", "commentCount") ?: 0L,
+            sourceName = sourceName,
+            boardId = boardId,
+            boardName = boardObj?.str("name", "baName").orEmpty(),
+            boardAvatar = boardObj?.str("avatar", "avatarUrl").orEmpty(),
+            boardMemberCount = boardObj?.longVal("memberNum") ?: 0L,
+            boardPostCount = boardObj?.longVal("postNum") ?: 0L,
+            linkedGroupId = contentObj?.str("groupId").orEmpty(),
+            linkedBaId = contentObj?.intVal("baId") ?: 0
         )
     }
 

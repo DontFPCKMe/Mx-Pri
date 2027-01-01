@@ -78,7 +78,6 @@ val AllSettingsIndex: List<SettingsItemSpec> = listOf(
     SettingsItemSpec("action_lock_background", 3, "行为", "切到后台后重新锁定", AppIcons.Lock),
     SettingsItemSpec("action_change_pin", 3, "行为", "修改应用锁密码", AppIcons.Edit),
     SettingsItemSpec("action_text_display", 3, "行为", "文本显示", AppIcons.Code),
-    SettingsItemSpec("action_stt_api", 3, "行为", "语音转文字设置", AppIcons.GraphicEq),
     SettingsItemSpec("action_screenshot", 3, "行为", "截图设置", AppIcons.Screenshot),
 
     SettingsItemSpec("stt_api_enable", 13, "语音转文字", "启用自定义语音转文字 API", AppIcons.GraphicEq),
@@ -109,6 +108,11 @@ val AllSettingsIndex: List<SettingsItemSpec> = listOf(
     SettingsItemSpec("account_phone", 7, "账号", "修改手机号", AppIcons.Edit),
     SettingsItemSpec("account_bind_email", 7, "账号", "绑定邮箱", AppIcons.Edit),
     SettingsItemSpec("account_devices", 7, "账号", "在线设备", AppIcons.LaptopChromebook),
+    SettingsItemSpec("account_api_keys", 7, "账号", "个人 API 密钥", AppIcons.Key),
+    SettingsItemSpec("account_oauth", 7, "账号", "第三方 OAuth2 授权", AppIcons.Verified),
+    SettingsItemSpec("account_teenage", 7, "账号", "青少年模式", AppIcons.Shield),
+    SettingsItemSpec("account_cloud_notice", 7, "账号", "云端消息通知配置", AppIcons.NotificationsActive),
+    SettingsItemSpec("account_group_blocks", 7, "账号", "群成员消息屏蔽名单", AppIcons.PersonRemove),
     SettingsItemSpec("account_token", 7, "账号", "提取账号 Token", AppIcons.Key),
     SettingsItemSpec("account_logout", 7, "账号", "退出登录", AppIcons.Logout),
 
