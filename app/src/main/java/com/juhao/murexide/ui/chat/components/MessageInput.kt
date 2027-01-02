@@ -111,6 +111,7 @@ fun MessageInput(
     onInstructionClick: () -> Unit = {},
     onVoiceClick: () -> Unit = {},
     onVoiceToTextClick: (() -> Unit)? = null,
+    onSendMusicClick: () -> Unit = {},
     onOpenFullScreen: () -> Unit = {},
     mentions: List<MentionToken> = emptyList(),
     onMentionTriggered: (Int) -> Unit = {},
@@ -386,6 +387,7 @@ fun MessageInput(
                             onAddFileClick = onAddFileClick,
                             onVoiceClick = onVoiceClick,
                             onVoiceToTextClick = onVoiceToTextClick ?: launchOfficialVoiceToText,
+                            onSendMusicClick = onSendMusicClick,
                             onOpenFullScreen = onOpenFullScreen,
                             limitedMsgType = limitedMsgType
                         )
@@ -824,6 +826,7 @@ private fun MoreActionsButton(
     onAddFileClick: () -> Unit,
     onVoiceClick: () -> Unit = {},
     onVoiceToTextClick: () -> Unit = {},
+    onSendMusicClick: () -> Unit = {},
     onOpenFullScreen: () -> Unit = {},
     limitedMsgType: List<Int> = emptyList()
 ) {
@@ -903,6 +906,18 @@ private fun MoreActionsButton(
                 leadingIcon = {
                     Icon(AppIcons.GraphicEq, contentDescription = null)
                 }
+            )
+            DropdownMenuItem(
+                text = { Text("发送音乐") },
+                onClick = {
+                    showMenu = false
+                    onSendMusicClick()
+                },
+                leadingIcon = {
+                    Icon(AppIcons.MusicNote, contentDescription = null)
+                },
+                enabled = MessageItem.CONTENT_TYPE_AUDIO !in limitedMsgType,
+                modifier = Modifier.testTag("message_input_send_music_item")
             )
             DropdownMenuItem(
                 text = { Text("全屏编辑") },

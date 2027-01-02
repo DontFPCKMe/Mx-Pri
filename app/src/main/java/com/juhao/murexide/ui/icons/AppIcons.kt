@@ -205,6 +205,23 @@ object AppIcons {
     val WbSunny get() = MaterialSymbols.Rounded.Wb_sunny
     val WorkspacePremium get() = MaterialSymbols.Rounded.Workspace_premium
     val WrapText get() = MaterialSymbols.Rounded.Wrap_text
+    val Public get() = MaterialSymbols.Rounded.Public
+    val OpenInNew get() = MaterialSymbols.Rounded.Open_in_new
+    val OpenInBrowser get() = MaterialSymbols.Rounded.Open_in_browser
+    val ImageSearch get() = MaterialSymbols.Rounded.Image_search
+    val MusicNote get() = MaterialSymbols.Rounded.Music_note
+    val QueueMusic get() = MaterialSymbols.Rounded.Queue_music
+    val Lyrics get() = MaterialSymbols.Rounded.Lyrics
+    val SkipNext get() = MaterialSymbols.Rounded.Skip_next
+    val SkipPrevious get() = MaterialSymbols.Rounded.Skip_previous
+    val Repeat get() = MaterialSymbols.Rounded.Repeat
+    val Shuffle get() = MaterialSymbols.Rounded.Shuffle
+    val ScreenShare get() = MaterialSymbols.Rounded.Screen_share
+    val StopScreenShare get() = MaterialSymbols.Rounded.Stop_screen_share
+    val HighQuality get() = MaterialSymbols.Rounded.High_quality
+    val PictureInPictureAlt get() = MaterialSymbols.Rounded.Picture_in_picture_alt
+    val LibraryMusic get() = MaterialSymbols.Rounded.Library_music
+    val Album get() = MaterialSymbols.Rounded.Album
 }
 
 object AppFilledIcons {

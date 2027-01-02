@@ -1844,6 +1844,62 @@ class ChatViewModel(
         }
     }
 
+    /** 将本地下载好的音乐音频文件上传并发送为语音/音频消息（content_type = 11）。 */
+    fun sendLocalAudioFile(file: File, durationSeconds: Int, displayName: String, context: Context) {
+        val state = _uiState.value
+        if (state.isUploading || state.isSending) return
+        uploadJob?.cancel()
+        uploadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isUploading = true,
+                    uploadProgress = 0f,
+                    uploadImagePath = displayName
+                )
+            }
+            try {
+                val uploader = QiniuUploader(
+                    context = context,
+                    userToken = activeSendToken,
+                    uploadType = 4
+                )
+                val result = uploader.upload(
+                    input = file.absolutePath,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(uploadProgress = progress) }
+                    }
+                )
+                if (!isActive) {
+                    _uiState.update {
+                        it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
+                    }
+                    return@launch
+                }
+                result.onSuccess { response ->
+                    _uiState.update {
+                        it.copy(isUploading = false, uploadProgress = 1f, uploadImagePath = null)
+                    }
+                    sendAudioMessage(response, durationSeconds.coerceAtLeast(1))
+                }.onFailure { error ->
+                    _uiState.update {
+                        it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
+                    }
+                    _toastMessage.emit("音乐音频上传失败: ${error.message}")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
+                }
+                _toastMessage.emit("已取消上传")
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
+                }
+                _toastMessage.emit("音乐音频上传失败: ${e.message}")
+            }
+        }
+    }
+
     /** 读取音频时长（毫秒转秒），失败时兜底 1 秒。 */
     private suspend fun audioDurationSeconds(context: Context, uri: Uri): Int =
         withContext(Dispatchers.IO) {

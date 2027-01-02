@@ -212,6 +212,7 @@ private fun ChatComposer(
     useCustomSttApi: Boolean = false,
     onVoiceClick: () -> Unit,
     onVoiceToTextClick: () -> Unit = {},
+    onSendMusicClick: () -> Unit = {},
     onFinishRecording: () -> Unit = {},
     onTranscribeRecorded: () -> Unit = {},
     onCancelTranscription: () -> Unit = {},
@@ -324,6 +325,7 @@ private fun ChatComposer(
                 onInstructionClick = onInstructionClick,
                 onVoiceClick = onVoiceClick,
                 onVoiceToTextClick = launchLiveVoiceToText,
+                onSendMusicClick = onSendMusicClick,
                 onOpenFullScreen = onOpenFullScreen,
                 mentions = composerState.mentions,
                 onMentionTriggered = { position ->
@@ -408,6 +410,7 @@ fun ChatScreen(
     )
     val liveRoomsState by liveRoomsViewModel.uiState.collectAsStateWithLifecycle()
     var showLiveRoomsSheet by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showSendMusicSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val forwardSendingState = rememberUpdatedState(forwardState.isSending)
     val forwardSheetState = rememberBottomSheetState(
@@ -1879,6 +1882,7 @@ fun ChatScreen(
                                 useCustomSttApi = useCustomSttApi,
                                 onVoiceClick = { startVoiceRecording(allowWhileEditing = false) },
                                 onVoiceToTextClick = { startVoiceRecording(allowWhileEditing = true) },
+                                onSendMusicClick = { showSendMusicSheet = true },
                                 onFinishRecording = { viewModel.finishVoiceRecording() },
                                 onTranscribeRecorded = { viewModel.transcribeRecordedVoice(context) },
                                 onCancelTranscription = { viewModel.cancelRecordedVoiceTranscription() },
@@ -2626,6 +2630,20 @@ fun ChatScreen(
                 TextButton(onClick = { showEditNickNameDialog = false }) {
                     Text("取消")
                 }
+            }
+        )
+    }
+
+    if (showSendMusicSheet) {
+        com.juhao.murexide.music.SendMusicSheet(
+            onDismiss = { showSendMusicSheet = false },
+            onSendAudioFile = { file, durationSec, title ->
+                viewModel.sendLocalAudioFile(
+                    file = file,
+                    durationSeconds = durationSec,
+                    displayName = title,
+                    context = context
+                )
             }
         )
     }

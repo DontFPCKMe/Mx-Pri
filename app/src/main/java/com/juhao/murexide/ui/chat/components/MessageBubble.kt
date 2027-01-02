@@ -850,6 +850,7 @@ private fun MessageMenu(
 ) {
     var showSelectTextDialog by remember(message.msgId) { mutableStateOf(false) }
     var subMenu by remember(message.msgId) { mutableStateOf<String?>(null) }
+    var reverseSearchUrl by remember(message.msgId) { mutableStateOf<String?>(null) }
     val isTranscribingAudio by remember(message.msgId) {
         SpeechTranscriptionRepository.states
             .map { it[message.msgId] is AudioTranscriptionState.Loading }
@@ -860,6 +861,13 @@ private fun MessageMenu(
         SelectTextDialog(
             text = message.content,
             onDismiss = { showSelectTextDialog = false }
+        )
+    }
+
+    reverseSearchUrl?.let { imgUrl ->
+        com.juhao.murexide.ui.components.ReverseImageSearchSheet(
+            imageUrl = imgUrl,
+            onDismiss = { reverseSearchUrl = null }
         )
     }
 
@@ -954,6 +962,17 @@ private fun MessageMenu(
                     },
                     leadingIcon = {
                         Icon(AppIcons.Favorite, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("识图") },
+                    modifier = Modifier.testTag("message_image_reverse_search_item"),
+                    onClick = {
+                        showMenuChanged(null)
+                        reverseSearchUrl = imageUrl
+                    },
+                    leadingIcon = {
+                        Icon(AppIcons.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                 )
             }

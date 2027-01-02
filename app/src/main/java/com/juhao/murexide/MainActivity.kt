@@ -562,11 +562,14 @@ class MainActivity : ComponentActivity() {
             setContent {
                 MurexideTheme {
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        MainScreen(
-                            account = account,
-                            pendingOpenConversation = pendingOpenConversation,
-                            onConsumePendingOpenConversation = { pendingOpenConversation = null }
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            MainScreen(
+                                account = account,
+                                pendingOpenConversation = pendingOpenConversation,
+                                onConsumePendingOpenConversation = { pendingOpenConversation = null }
+                            )
+                            com.juhao.murexide.music.GlobalFloatingMusicOverlay()
+                        }
                     }
                 }
             }

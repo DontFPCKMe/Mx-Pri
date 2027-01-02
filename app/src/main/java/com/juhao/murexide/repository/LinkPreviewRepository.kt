@@ -197,9 +197,30 @@ object LinkPreviewRepository {
         // 1. 优先尝试原生解析云湖内链与官方网页链
         resolveYunhuNativeLink(appContext, url)?.let { return it }
 
-        // 2. 外部 HTTP(S) 链接原生解析网页元数据
+        // 2. 外部 HTTP(S) 链接优先使用多平台免登录解析引擎（B站/酷安/抖音/快手/小红书/知乎/微博/GitHub）
         val httpUrl = url.toHttpUrlOrNull() ?: return null
         if (!isSafePublicHost(httpUrl.host)) return null
+
+        if (ExternalContentParserRepository.isSupportedShareUrl(url)) {
+            val rich = ExternalContentParserRepository.parse(url)
+            if (rich != null) {
+                val metaLine = listOfNotNull(
+                    rich.authorName.takeIf { it.isNotBlank() },
+                    rich.publishTime.takeIf { it.isNotBlank() },
+                    rich.summary.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                return LinkPreviewData(
+                    originalUrl = url,
+                    resolvedUrl = rich.resolvedUrl,
+                    title = rich.title,
+                    description = metaLine.take(180),
+                    siteName = rich.platformName,
+                    imageUrl = rich.coverUrl,
+                    badgeLabel = "${rich.platformName} · 免登录",
+                    isYunhuNative = false
+                )
+            }
+        }
 
         return fetchHtmlPreview(appContext, url, httpUrl)
     }
@@ -704,8 +725,14 @@ object LinkPreviewRepository {
         val clean = host.lowercase().removePrefix("www.").removePrefix("m.")
         return when {
             clean == "github.com" -> "GitHub"
-            clean == "bilibili.com" || clean == "b23.tv" -> "哔哩哔哩"
-            clean == "zhihu.com" -> "知乎"
+            clean.endsWith("bilibili.com") || clean == "b23.tv" -> "哔哩哔哩"
+            clean.endsWith("coolapk.com") -> "酷安"
+            clean.endsWith("douyin.com") || clean.endsWith("iesdouyin.com") -> "抖音"
+            clean.endsWith("kuaishou.com") -> "快手"
+            clean.endsWith("xiaohongshu.com") || clean == "xhslink.com" -> "小红书"
+            clean.endsWith("zhihu.com") -> "知乎"
+            clean.endsWith("weibo.com") || clean.endsWith("weibo.cn") -> "微博"
+            clean.endsWith("toutiao.com") -> "今日头条"
             clean == "youtube.com" || clean == "youtu.be" -> "YouTube"
             clean == "yhchat.com" || clean == "yhfx.jwznb.com" -> "云湖"
             clean == "gitee.com" -> "Gitee"
@@ -717,8 +744,14 @@ object LinkPreviewRepository {
         val clean = host.lowercase().removePrefix("www.").removePrefix("m.")
         return when {
             clean == "github.com" -> "GitHub"
-            clean == "bilibili.com" || clean == "b23.tv" -> "Bilibili"
-            clean == "zhihu.com" -> "知乎"
+            clean.endsWith("bilibili.com") || clean == "b23.tv" -> "B站"
+            clean.endsWith("coolapk.com") -> "酷安"
+            clean.endsWith("douyin.com") || clean.endsWith("iesdouyin.com") -> "抖音"
+            clean.endsWith("kuaishou.com") -> "快手"
+            clean.endsWith("xiaohongshu.com") || clean == "xhslink.com" -> "小红书"
+            clean.endsWith("zhihu.com") -> "知乎"
+            clean.endsWith("weibo.com") || clean.endsWith("weibo.cn") -> "微博"
+            clean.endsWith("toutiao.com") -> "今日头条"
             clean == "youtube.com" || clean == "youtu.be" -> "YouTube"
             clean == "gitee.com" -> "Gitee"
             else -> null

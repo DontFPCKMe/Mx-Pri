@@ -99,29 +99,32 @@ class ChatActivity : ComponentActivity() {
                         }
                     )
 
-                    ChatScreen(
-                        chatType = chatType,
-                        chatName = chatName,
-                        chatId = chatId,
-                        chatAvatar = chatAvatar,
-                        onBackClick = { finish() },
-                        onOpenConversation = { target ->
-                            if (target.chatId != chatId || target.chatType != chatType) {
-                                start(
-                                    context = this@ChatActivity,
-                                    chatId = target.chatId,
-                                    chatType = target.chatType,
-                                    chatName = target.displayName,
-                                    chatAvatar = target.avatarUrl
-                                )
-                            }
-                        },
-                        backUnreadCount = backUnreadCount,
-                        initialUnreadCount = initialUnreadCount,
-                        searchTargetMsgId = searchTargetMsgId,
-                        searchTargetMsgSeq = searchTargetMsgSeq,
-                        viewModel = chatViewModel
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ChatScreen(
+                            chatType = chatType,
+                            chatName = chatName,
+                            chatId = chatId,
+                            chatAvatar = chatAvatar,
+                            onBackClick = { finish() },
+                            onOpenConversation = { target ->
+                                if (target.chatId != chatId || target.chatType != chatType) {
+                                    start(
+                                        context = this@ChatActivity,
+                                        chatId = target.chatId,
+                                        chatType = target.chatType,
+                                        chatName = target.displayName,
+                                        chatAvatar = target.avatarUrl
+                                    )
+                                }
+                            },
+                            backUnreadCount = backUnreadCount,
+                            initialUnreadCount = initialUnreadCount,
+                            searchTargetMsgId = searchTargetMsgId,
+                            searchTargetMsgSeq = searchTargetMsgSeq,
+                            viewModel = chatViewModel
+                        )
+                        com.juhao.murexide.music.GlobalFloatingMusicOverlay()
+                    }
                 }
             }
         }

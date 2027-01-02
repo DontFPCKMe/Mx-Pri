@@ -912,9 +912,21 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
       output: function (frame) {
         try {
           if (state.screen.active || state.screen.starting) {
-            var context = state.screen.context;
             var canvas = state.screen.canvas;
-            if (context && canvas) context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+            if (canvas) {
+              if (!state.screen.baseCanvas) {
+                var base = document.createElement('canvas');
+                base.width = canvas.width;
+                base.height = canvas.height;
+                state.screen.baseCanvas = base;
+                state.screen.baseContext = base.getContext('2d');
+              }
+              if (state.screen.baseContext) {
+                state.screen.baseContext.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                state.screen.hasBaseFrame = true;
+              }
+              compositeScreenFrame();
+            }
           }
         } finally {
           frame.close();
@@ -1064,19 +1076,161 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
     pump.catch(handleScreenShareInterrupted);
     return destination.stream.getAudioTracks()[0];
   }
+  function compositeScreenFrame() {
+    var canvas = state.screen.canvas;
+    var ctx = state.screen.context;
+    if (!canvas || !ctx) return;
+    if (state.screen.baseCanvas && state.screen.hasBaseFrame) {
+      ctx.drawImage(state.screen.baseCanvas, 0, 0, canvas.width, canvas.height);
+    }
+    var ov = state.screen.overlay;
+    if (ov && ov.enabled && ov.element && ov.ready) {
+      var el = ov.element;
+      var nw = ov.isVideo ? (el.videoWidth || 320) : (el.naturalWidth || 320);
+      var nh = ov.isVideo ? (el.videoHeight || 180) : (el.naturalHeight || 180);
+      if (nw > 0 && nh > 0) {
+        var targetW = Math.max(48, Math.round(canvas.width * (ov.scale || 0.28)));
+        var targetH = Math.max(36, Math.round(targetW * (nh / nw)));
+        if (targetH > canvas.height * 0.85) {
+          targetH = Math.round(canvas.height * 0.85);
+          targetW = Math.round(targetH * (nw / nh));
+        }
+        var ox = Math.round(Math.max(0, Math.min(canvas.width - targetW, canvas.width * (ov.x || 0))));
+        var oy = Math.round(Math.max(0, Math.min(canvas.height - targetH, canvas.height * (ov.y || 0))));
+        var radius = Math.min(18, Math.round(Math.min(targetW, targetH) * 0.08));
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.15, Math.min(1, ov.alpha || 0.95));
+        ctx.beginPath();
+        ctx.moveTo(ox + radius, oy);
+        ctx.lineTo(ox + targetW - radius, oy);
+        ctx.quadraticCurveTo(ox + targetW, oy, ox + targetW, oy + radius);
+        ctx.lineTo(ox + targetW, oy + targetH - radius);
+        ctx.quadraticCurveTo(ox + targetW, oy + targetH, ox + targetW - radius, oy + targetH);
+        ctx.lineTo(ox + radius, oy + targetH);
+        ctx.quadraticCurveTo(ox, oy + targetH, ox, oy + targetH - radius);
+        ctx.lineTo(ox, oy + radius);
+        ctx.quadraticCurveTo(ox, oy, ox + radius, oy);
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(el, ox, oy, targetW, targetH);
+        ctx.restore();
+      }
+    }
+  }
+  function stopOverlayLoop() {
+    if (state.screen.overlayTimer) {
+      clearInterval(state.screen.overlayTimer);
+      state.screen.overlayTimer = null;
+    }
+  }
+  function ensureOverlayLoop() {
+    stopOverlayLoop();
+    var ov = state.screen.overlay;
+    if (ov && ov.enabled && ov.isVideo && state.screen.canvas) {
+      var intervalMs = Math.max(20, Math.round(1000 / Math.min(30, state.screen.fps || 30)));
+      state.screen.overlayTimer = setInterval(function () {
+        if (state.screen.active && state.screen.hasBaseFrame) {
+          compositeScreenFrame();
+        }
+      }, intervalMs);
+    }
+  }
+  function clearScreenOverlayElement() {
+    stopOverlayLoop();
+    var ov = state.screen.overlay;
+    if (ov && ov.element && ov.isVideo) {
+      try { ov.element.pause(); ov.element.removeAttribute('src'); ov.element.load(); } catch (_) {}
+    }
+    state.screen.overlay = null;
+  }
+  function applyScreenOverlayConfig(cfg) {
+    if (!cfg || !cfg.enabled) {
+      clearScreenOverlayElement();
+      if (state.screen.active && state.screen.hasBaseFrame) compositeScreenFrame();
+      return;
+    }
+    var prev = state.screen.overlay;
+    var sameMedia = prev && prev.version === cfg.version && prev.isVideo === !!cfg.isVideo && prev.element;
+    if (sameMedia) {
+      prev.enabled = true;
+      prev.x = typeof cfg.x === 'number' ? cfg.x : prev.x;
+      prev.y = typeof cfg.y === 'number' ? cfg.y : prev.y;
+      prev.scale = typeof cfg.scale === 'number' ? cfg.scale : prev.scale;
+      prev.alpha = typeof cfg.alpha === 'number' ? cfg.alpha : prev.alpha;
+      if (state.screen.active && state.screen.hasBaseFrame) compositeScreenFrame();
+      ensureOverlayLoop();
+      return;
+    }
+    clearScreenOverlayElement();
+    var mediaUrl = 'https://appassets.androidplatform.net/assets/live/overlay-media?v=' + encodeURIComponent(String(cfg.version || Date.now()));
+    var next = {
+      enabled: true,
+      isVideo: !!cfg.isVideo,
+      x: typeof cfg.x === 'number' ? cfg.x : 0.68,
+      y: typeof cfg.y === 'number' ? cfg.y : 0.08,
+      scale: typeof cfg.scale === 'number' ? cfg.scale : 0.28,
+      alpha: typeof cfg.alpha === 'number' ? cfg.alpha : 0.95,
+      version: cfg.version || Date.now(),
+      element: null,
+      ready: false
+    };
+    state.screen.overlay = next;
+    if (next.isVideo) {
+      var video = document.createElement('video');
+      video.crossOrigin = 'anonymous';
+      video.muted = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.src = mediaUrl;
+      video.onloadeddata = function () {
+        if (state.screen.overlay !== next) return;
+        next.ready = true;
+        try { video.play().catch(function () {}); } catch (_) {}
+        if (state.screen.active && state.screen.hasBaseFrame) compositeScreenFrame();
+        ensureOverlayLoop();
+      };
+      next.element = video;
+      try { video.load(); video.play().catch(function () {}); } catch (_) {}
+    } else {
+      var img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        if (state.screen.overlay !== next) return;
+        next.ready = true;
+        if (state.screen.active && state.screen.hasBaseFrame) compositeScreenFrame();
+      };
+      img.src = mediaUrl;
+      next.element = img;
+    }
+  }
   async function beginNativeScreenShare(event) {
     var width = Math.max(2, Math.floor(event.width || 1280));
     var height = Math.max(2, Math.floor(event.height || 720));
     var fps = Math.max(1, Math.floor(event.fps || 30));
+    var bitrate = Math.max(500000, Math.floor(event.bitrate || 6000000));
+    var channel = textValue(event.channel) || state.screen.channel || 'camera';
     var audioMode = textValue(event.audioMode);
     if (audioMode !== 'system' && audioMode !== 'mic' && audioMode !== 'mix') audioMode = 'none';
     var audioOnly = !!event.audioOnly && audioMode !== 'none';
     state.screen.audioOnly = audioOnly;
+    state.screen.channel = channel;
+    state.screen.fps = fps;
+    state.screen.bitrate = bitrate;
     state.screen.remoteStop = false;
     state.screen.needKey = true;
     state.screen.starting = true;
     syncControls();
     try {
+      if (channel === 'rtmp') {
+        state.screen.width = width;
+        state.screen.height = height;
+        state.screen.audioMode = 'none';
+        state.screen.active = true;
+        state.screen.starting = false;
+        showToast('正在通过推流码通道共享屏幕（' + width + 'x' + height + ' ' + fps + 'fps）');
+        return;
+      }
       if (!state.room || !state.connected || !state.room.localParticipant) {
         throw new Error('房间未连接');
       }
@@ -1104,17 +1258,25 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
       if (!context) throw new Error('无法创建共享画面画布');
       state.screen.canvas = canvas;
       state.screen.context = context;
+      state.screen.baseCanvas = null;
+      state.screen.baseContext = null;
+      state.screen.hasBaseFrame = false;
       state.screen.width = width;
       state.screen.height = height;
       var capture = canvas.captureStream(fps);
       var sourceTrack = capture.getVideoTracks()[0];
       if (!sourceTrack) throw new Error('无法创建共享视频轨道');
+      var useCameraChannel = channel === 'camera';
+      if (useCameraChannel && local.isCameraEnabled) {
+        try { await local.setCameraEnabled(false); } catch (_) {}
+      }
       await local.publishTrack(new LK.LocalVideoTrack(sourceTrack, {}), {
-        name: 'screen-share',
-        source: LK.Track.Source.ScreenShare,
+        name: useCameraChannel ? 'camera-screen-share' : 'screen-share',
+        source: useCameraChannel ? LK.Track.Source.Camera : LK.Track.Source.ScreenShare,
         videoCodec: 'vp8',
+        degradationPreference: 'balanced',
         videoEncoding: {
-          maxBitrate: 4000000,
+          maxBitrate: bitrate,
           maxFramerate: fps
         }
       });
@@ -1133,9 +1295,10 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
       }
       state.screen.audioMode = audioMode;
       await startScreenVideoIngest();
+      ensureOverlayLoop();
       state.screen.active = true;
       state.screen.starting = false;
-      showToast(audioMode === 'none' ? '正在共享屏幕' : '正在共享屏幕与声音');
+      showToast((useCameraChannel ? '摄像头通道共享中' : '屏幕共享中') + '（' + width + 'x' + height + ' ' + fps + 'fps）');
     } catch (error) {
       state.screen.starting = false;
       state.screen.active = false;
@@ -1146,7 +1309,7 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
       refresh();
     }
   }
-  function startScreenShare(audioMode, audioOnly) {
+  function startScreenShare(audioMode, audioOnly, customConfig) {
     if (!state.room || !state.connected || state.closing || state.failed) return;
     if (state.screen.active || state.screen.starting || state.screen.stopping) return;
     var bridge = window.AndroidLive;
@@ -1154,18 +1317,33 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
       showToast('当前客户端不支持手机发起屏幕共享');
       return;
     }
+    var cfg = customConfig && typeof customConfig === 'object' ? customConfig : {};
     state.screen.starting = true;
     state.screen.remoteStop = false;
-    var mode = (audioMode === 'system' || audioMode === 'mic' || audioMode === 'mix')
-      ? audioMode : 'none';
+    var rawMode = cfg.audioMode || audioMode;
+    var mode = (rawMode === 'system' || rawMode === 'mic' || rawMode === 'mix')
+      ? rawMode : 'none';
+    var channel = (cfg.channel === 'rtmp' || cfg.channel === 'screen' || cfg.channel === 'camera')
+      ? cfg.channel : 'camera';
+    state.screen.channel = channel;
     state.screen.requestedAudioMode = mode;
     state.screen.audioMode = mode;
     state.screen.audioOnly = !!audioOnly && mode !== 'none';
+    if (cfg.overlay) {
+      applyScreenOverlayConfig(cfg.overlay);
+    }
     syncControls();
     try {
       bridge.requestScreenShare(JSON.stringify({
-        width: 1280, height: 720, fps: 30, bitrate: 4000000, audioMode: mode,
-        audioOnly: state.screen.audioOnly
+        width: cfg.width || 1280,
+        height: cfg.height || 720,
+        fps: cfg.fps || 30,
+        bitrate: cfg.bitrate || 6000000,
+        audioMode: mode,
+        audioOnly: state.screen.audioOnly,
+        channel: channel,
+        rtmpUrl: cfg.rtmpUrl || '',
+        rtmpStreamKey: cfg.rtmpStreamKey || ''
       }));
     } catch (error) {
       state.screen.starting = false;
@@ -1175,6 +1353,7 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
   }
   async function cleanupScreenShare() {
     state.screen.remoteStop = true;
+    stopOverlayLoop();
     if (state.screen.videoAbort) {
       try { state.screen.videoAbort.abort(); } catch (_) {}
       state.screen.videoAbort = null;
@@ -1207,6 +1386,9 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
     }
     state.screen.canvas = null;
     state.screen.context = null;
+    state.screen.baseCanvas = null;
+    state.screen.baseContext = null;
+    state.screen.hasBaseFrame = false;
     state.screen.width = 0;
     state.screen.height = 0;
     state.screen.audioMode = 'none';
@@ -1226,12 +1408,12 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
     refresh();
     showToast('已停止屏幕共享');
   }
-  async function restartScreenShare(audioMode, audioOnly) {
+  async function restartScreenShare(audioMode, audioOnly, customConfig) {
     if (state.screen.active || state.screen.starting) {
       state.screen.ignoreStopped = true;
       await stopScreenShare();
     }
-    startScreenShare(audioMode, audioOnly);
+    startScreenShare(audioMode, audioOnly, customConfig);
   }
   async function switchToAudioOnly() {
     var mode = state.screen.audioMode || state.screen.requestedAudioMode || 'system';
@@ -1428,6 +1610,16 @@ html.native #app.fullscreen .info { padding-bottom: calc(var(--live-bottom-inset
   window.liveToggleMicrophone = function () { void toggleMicrophone(); };
   window.liveToggleCamera = function () { void toggleCamera(); };
   window.liveStartScreenShare = function (audioMode) { startScreenShare(audioMode, false); };
+  window.liveStartScreenShareWithConfig = function (config) {
+    if (state.screen.active || state.screen.starting) {
+      void restartScreenShare(config && config.audioMode, false, config);
+    } else {
+      startScreenShare(config && config.audioMode, false, config);
+    }
+  };
+  window.liveUpdateScreenOverlay = function (overlayConfig) {
+    applyScreenOverlayConfig(overlayConfig);
+  };
   window.liveStopScreenShare = function () { void stopScreenShare(); };
   window.liveRestartScreenShare = function (audioMode) { void restartScreenShare(audioMode, false); };
   window.liveSwitchToAudioOnly = function () { void switchToAudioOnly(); };

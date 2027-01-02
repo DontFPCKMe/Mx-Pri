@@ -216,6 +216,7 @@ private fun MediaViewerScreen(
     var manualScanning by remember { mutableStateOf(false) }
     var activeQrResults by remember { mutableStateOf<List<QrScanResult>?>(null) }
     var longPressItem by remember { mutableStateOf<MediaViewerItem?>(null) }
+    var reverseSearchImageUrl by remember { mutableStateOf<String?>(null) }
 
     val currentQrResults = currentItem?.takeIf { it.kind == MediaViewerKind.IMAGE }?.let { qrCache[it.url] }.orEmpty()
 
@@ -474,6 +475,18 @@ private fun MediaViewerScreen(
                     if (currentItem?.kind == MediaViewerKind.IMAGE) {
                         IconButton(
                             onClick = {
+                                reverseSearchImageUrl = currentItem.url
+                            },
+                            modifier = Modifier.testTag("media_viewer_image_search_button")
+                        ) {
+                            Icon(
+                                AppIcons.ImageSearch,
+                                contentDescription = "识图",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = {
                                 triggerQrScan(currentItem, true)
                             },
                             enabled = !manualScanning,
@@ -560,6 +573,10 @@ private fun MediaViewerScreen(
         ImageLongPressActionSheet(
             hasDetectedQr = qrCache[item.url]?.isNotEmpty() == true,
             onDismiss = { longPressItem = null },
+            onReverseSearch = {
+                longPressItem = null
+                reverseSearchImageUrl = item.url
+            },
             onScanQr = {
                 longPressItem = null
                 triggerQrScan(item, true)
@@ -578,6 +595,13 @@ private fun MediaViewerScreen(
                 clipboard.setPrimaryClip(ClipData.newPlainText("Media URL", item.url))
                 Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
             }
+        )
+    }
+
+    reverseSearchImageUrl?.let { targetUrl ->
+        ReverseImageSearchSheet(
+            imageUrl = targetUrl,
+            onDismiss = { reverseSearchImageUrl = null }
         )
     }
 
@@ -607,6 +631,7 @@ private fun MediaViewerScreen(
 private fun ImageLongPressActionSheet(
     hasDetectedQr: Boolean,
     onDismiss: () -> Unit,
+    onReverseSearch: () -> Unit,
     onScanQr: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
@@ -619,6 +644,14 @@ private fun ImageLongPressActionSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 12.dp)
         ) {
+            ListItem(
+                onClick = onReverseSearch,
+                leadingContent = { Icon(AppIcons.ImageSearch, contentDescription = null) },
+                supportingContent = { Text("Google Lens · 百度 · Trace.moe · SauceNAO 等") },
+                modifier = Modifier.testTag("media_viewer_sheet_image_search")
+            ) {
+                Text("以图搜图 / 识图")
+            }
             ListItem(
                 onClick = onScanQr,
                 leadingContent = { Icon(AppIcons.QrCodeScanner, contentDescription = null) },

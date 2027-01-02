@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -21,35 +23,44 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
@@ -71,7 +82,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -169,6 +182,7 @@ internal fun VoiceToTextSheet(
         )
     }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var pendingStartAfterPermission by remember { mutableStateOf(false) }
 
     var isRecording by remember { mutableStateOf(false) }
     var isTranscribing by remember { mutableStateOf(false) }
@@ -178,10 +192,11 @@ internal fun VoiceToTextSheet(
     var transcribeJob by remember { mutableStateOf<Job?>(null) }
 
     var rmsDb by remember { mutableFloatStateOf(0f) }
-    var statusMessage by remember { mutableStateOf("准备开始录音…") }
+    var statusMessage by remember { mutableStateOf("点击麦克风开始说话") }
     var isErrorStatus by remember { mutableStateOf(false) }
     var recognizedText by remember { mutableStateOf("") }
     var partialText by remember { mutableStateOf("") }
+    val haptic = LocalHapticFeedback.current
 
     val channelLabel = if (useCustomApi) "自定义 API" else "官方通道"
     val canSystemActivityFallback = remember(context) {
@@ -250,7 +265,7 @@ internal fun VoiceToTextSheet(
             if (started) {
                 recordingSeconds = 0
                 isRecording = true
-                statusMessage = "正在录音（0s），说完后点击「结束并转文字」"
+                statusMessage = "正在录音（0s），再次点击麦克风结束并转文字"
             } else {
                 isRecording = false
                 isErrorStatus = true
@@ -288,11 +303,11 @@ internal fun VoiceToTextSheet(
                 if (text.isNotEmpty()) {
                     appendRecognizedSegment(text)
                     isErrorStatus = false
-                    statusMessage = "识别完成，可继续录音、编辑或直接发送"
+                    statusMessage = "识别完成，可点击麦克风继续说话、编辑或直接发送"
                     deleteRecordedFile()
                 } else {
                     isErrorStatus = true
-                    statusMessage = "未识别到有效文字内容，可点击「重试转写」"
+                    statusMessage = "未识别到有效文字内容，可点击麦克风重试转写"
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -316,7 +331,7 @@ internal fun VoiceToTextSheet(
             val recorded = withContext(Dispatchers.IO) { recorder.stop() }
             if (recorded == null) {
                 isErrorStatus = true
-                statusMessage = "录音时间过短或未采集到有效语音，请重试"
+                statusMessage = "录音时间过短或未采集到有效语音，请点击麦克风重试"
                 return@launch
             }
             val (audioFile, seconds) = recorded
@@ -344,7 +359,7 @@ internal fun VoiceToTextSheet(
                 recordingSeconds = recorder.elapsedSeconds()
                 val sampled = withContext(Dispatchers.IO) { recorder.sampleAmplitudeLevel() }
                 rmsDb = sampled.coerceAtLeast(1.8f)
-                statusMessage = "正在录音（${recordingSeconds}s），说完后点击「结束并转文字」"
+                statusMessage = "正在录音（${recordingSeconds}s），再次点击麦克风结束并转文字"
                 delay(120L)
             }
         } else {
@@ -357,19 +372,37 @@ internal fun VoiceToTextSheet(
     ) { granted ->
         hasAudioPermission = granted
         permissionDeniedOnce = !granted
-        if (!granted) {
+        if (granted) {
+            isErrorStatus = false
+            if (pendingStartAfterPermission) {
+                pendingStartAfterPermission = false
+                startVoiceRecording()
+            } else {
+                statusMessage = "点击麦克风开始说话"
+            }
+        } else {
+            pendingStartAfterPermission = false
             statusMessage = "需要麦克风权限才能将语音转为文字"
             isErrorStatus = true
         }
     }
 
-    LaunchedEffect(hasAudioPermission) {
-        if (!hasAudioPermission) {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (!isRecording && recordedFile == null && !isTranscribing && recognizedText.isBlank()) {
-            startVoiceRecording()
+    val handleMicToggle: () -> Unit = {
+        if (!isTranscribing) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            when {
+                !hasAudioPermission -> {
+                    pendingStartAfterPermission = true
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                isRecording -> finishRecordingAndTranscribe()
+                recordedFile != null -> transcribeRecordedAudio()
+                else -> startVoiceRecording()
+            }
         }
     }
+
+    val scrollState = rememberScrollState()
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -378,12 +411,20 @@ internal fun VoiceToTextSheet(
         },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentWindowInsets = { WindowInsets(0) },
         modifier = Modifier.testTag("voice_to_text_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .verticalScroll(scrollState)
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -448,308 +489,216 @@ internal fun VoiceToTextSheet(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            if (!hasAudioPermission) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.MicOff,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Text(
-                            text = if (permissionDeniedOnce) {
-                                "未授予麦克风权限，无法进行语音转文字。请点击下方按钮授权麦克风访问。"
-                            } else {
-                                "正在请求麦克风权限以开启语音转文字..."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("voice_to_text_request_permission_button")
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Mic,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("授权麦克风权限")
-                        }
-                    }
-                }
-            } else {
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isErrorStatus) {
-                        MaterialTheme.colorScheme.error
-                    } else if (isRecording || isTranscribing) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    textAlign = TextAlign.Center
-                )
+            Text(
+                text = if (!hasAudioPermission && permissionDeniedOnce) {
+                    "未授予麦克风权限，点击下方麦克风按钮重新授权"
+                } else {
+                    statusMessage
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isErrorStatus || (!hasAudioPermission && permissionDeniedOnce)) {
+                    MaterialTheme.colorScheme.error
+                } else if (isRecording || isTranscribing) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                textAlign = TextAlign.Center
+            )
 
-                if (isErrorStatus) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (canSystemActivityFallback) {
-                            TextButton(
-                                onClick = {
-                                    runCatching {
-                                        systemVoiceActivityLauncher.launch(buildOfficialRecognizeSpeechIntent())
-                                    }
-                                },
-                                modifier = Modifier.testTag("voice_to_text_system_dialog_button")
-                            ) {
-                                Text("系统语音")
-                            }
-                        }
-                        if (!useCustomApi) {
-                            TextButton(
-                                onClick = {
-                                    cancelAllOnClose()
-                                    onDismiss()
-                                    context.startActivity(
-                                        Intent(context, SettingsActivity::class.java).putExtra("page", 13)
-                                    )
-                                },
-                                modifier = Modifier.testTag("voice_to_text_open_api_config_button")
-                            ) {
-                                Text("配置自定义 API")
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                VoiceWaveformVisualizer(
-                    isListening = isRecording || isTranscribing,
-                    isTranscribing = isTranscribing,
-                    rmsDb = if (isTranscribing) 5.5f else rmsDb
-                )
-
-                AnimatedVisibility(
-                    visible = isTranscribing || partialText.isNotBlank(),
-                    enter = expandVertically(spring(dampingRatio = 0.84f)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            if (isTranscribing) {
-                                TranscriptionShimmerStrip(
-                                    primaryColor = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                )
-                            }
-                            if (partialText.isNotBlank()) {
-                                Text(
-                                    text = partialText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    state = recognizedTextState,
-                    placeholder = {
-                        Text("识别结果会显示在这里，可直接编辑、填入或发送…")
-                    },
-                    lineLimits = TextFieldLineLimits.MultiLine(
-                        minHeightInLines = 3,
-                        maxHeightInLines = 6
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("voice_to_text_result_field")
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                val hasPendingRecording = recordedFile != null
-                val combinedOutput = remember(recognizedText, partialText) {
-                    buildString {
-                        append(recognizedText.trim())
-                        if (partialText.isNotBlank()) {
-                            append(partialText.trim())
-                        }
-                    }
-                }
-
+            if (isErrorStatus) {
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
+                    if (canSystemActivityFallback) {
                         TextButton(
                             onClick = {
-                                recognizedText = ""
-                                partialText = ""
+                                runCatching {
+                                    systemVoiceActivityLauncher.launch(buildOfficialRecognizeSpeechIntent())
+                                }
                             },
-                            enabled = !isTranscribing,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("voice_to_text_clear_button")
+                            modifier = Modifier.testTag("voice_to_text_system_dialog_button")
                         ) {
-                            Text("清空")
+                            Text("系统语音")
                         }
                     }
+                    if (!useCustomApi) {
+                        TextButton(
+                            onClick = {
+                                cancelAllOnClose()
+                                onDismiss()
+                                context.startActivity(
+                                    Intent(context, SettingsActivity::class.java).putExtra("page", 13)
+                                )
+                            },
+                            modifier = Modifier.testTag("voice_to_text_open_api_config_button")
+                        ) {
+                            Text("配置自定义 API")
+                        }
+                    }
+                }
+            }
 
-                    OutlinedButton(
+            Spacer(modifier = Modifier.height(10.dp))
+
+            VoiceWaveformVisualizer(
+                isRecording = isRecording,
+                isTranscribing = isTranscribing,
+                hasPendingRecording = recordedFile != null,
+                rmsDb = if (isTranscribing) 5.5f else rmsDb,
+                onMicClick = handleMicToggle
+            )
+
+            AnimatedVisibility(
+                visible = isTranscribing || partialText.isNotBlank(),
+                enter = expandVertically(spring(dampingRatio = 0.84f)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (isTranscribing) {
+                            TranscriptionShimmerStrip(
+                                primaryColor = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            )
+                        }
+                        if (partialText.isNotBlank()) {
+                            Text(
+                                text = partialText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedTextField(
+                state = recognizedTextState,
+                placeholder = {
+                    Text("识别结果会显示在这里，可直接编辑、填入或发送…")
+                },
+                lineLimits = TextFieldLineLimits.MultiLine(
+                    minHeightInLines = 3,
+                    maxHeightInLines = 6
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_to_text_result_field")
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            val combinedOutput = remember(recognizedText, partialText) {
+                buildString {
+                    append(recognizedText.trim())
+                    if (partialText.isNotBlank()) {
+                        append(partialText.trim())
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
+                    TextButton(
                         onClick = {
-                            when {
-                                isRecording -> finishRecordingAndTranscribe()
-                                hasPendingRecording -> transcribeRecordedAudio()
-                                else -> startVoiceRecording()
+                            recognizedText = ""
+                            partialText = ""
+                            deleteRecordedFile()
+                            if (!isRecording && !isTranscribing) {
+                                isErrorStatus = false
+                                statusMessage = "点击麦克风开始说话"
                             }
                         },
                         enabled = !isTranscribing,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("voice_to_text_clear_button")
+                    ) {
+                        Text("清空")
+                    }
+                }
+
+                if (onSendText != null) {
+                    FilledTonalButton(
+                        onClick = {
+                            cancelAllOnClose()
+                            if (combinedOutput.isNotBlank()) {
+                                onInsertText(combinedOutput)
+                            }
+                            onDismiss()
+                        },
+                        enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .weight(1f)
-                            .testTag("voice_to_text_toggle_listen_button")
+                            .testTag("voice_to_text_insert_button")
                     ) {
-                        if (isTranscribing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("识别中…")
-                        } else {
-                            AnimatedContent(
-                                targetState = Triple(isRecording, hasPendingRecording, recognizedText.isNotBlank()),
-                                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(140)) },
-                                label = "voice_listen_toggle"
-                            ) { (recording, pendingFile, hasText) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = when {
-                                            recording -> AppIcons.Check
-                                            pendingFile -> AppIcons.GraphicEq
-                                            else -> AppIcons.Mic
-                                        },
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text(
-                                        text = when {
-                                            recording -> "结束并转文字"
-                                            pendingFile -> "重试转写"
-                                            hasText -> "继续说话"
-                                            else -> "开始说话"
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        Text("填入")
                     }
-
-                    if (onSendText != null) {
-                        FilledTonalButton(
-                            onClick = {
-                                cancelAllOnClose()
-                                if (combinedOutput.isNotBlank()) {
-                                    onInsertText(combinedOutput)
-                                }
-                                onDismiss()
-                            },
-                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("voice_to_text_insert_button")
-                        ) {
-                            Text("填入")
-                        }
-                        Button(
-                            onClick = {
-                                cancelAllOnClose()
-                                if (combinedOutput.isNotBlank()) {
-                                    onSendText(combinedOutput)
-                                }
-                                onDismiss()
-                            },
-                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("voice_to_text_send_button")
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Send,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("发送")
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                cancelAllOnClose()
-                                if (combinedOutput.isNotBlank()) {
-                                    onInsertText(combinedOutput)
-                                }
-                                onDismiss()
-                            },
-                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .weight(1f)
-                                .testTag("voice_to_text_insert_button")
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("插入文本")
-                        }
+                    Button(
+                        onClick = {
+                            cancelAllOnClose()
+                            if (combinedOutput.isNotBlank()) {
+                                onSendText(combinedOutput)
+                            }
+                            onDismiss()
+                        },
+                        enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .weight(1f)
+                            .testTag("voice_to_text_send_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Send,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("发送")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            cancelAllOnClose()
+                            if (combinedOutput.isNotBlank()) {
+                                onInsertText(combinedOutput)
+                            }
+                            onDismiss()
+                        },
+                        enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .weight(1f)
+                            .testTag("voice_to_text_insert_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("插入文本")
                     }
                 }
             }
@@ -761,19 +710,55 @@ internal fun VoiceToTextSheet(
 
 @Composable
 private fun VoiceWaveformVisualizer(
-    isListening: Boolean,
+    isRecording: Boolean,
     isTranscribing: Boolean = false,
-    rmsDb: Float
+    hasPendingRecording: Boolean = false,
+    rmsDb: Float,
+    onMicClick: () -> Unit
 ) {
+    val isActive = isRecording || isTranscribing
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "mic_press_scale"
+    )
+
     val infiniteTransition = rememberInfiniteTransition(label = "voice_wave_pulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1f,
-        targetValue = if (isListening) 1.16f else 1f,
+        targetValue = if (isRecording) 1.28f else if (isTranscribing) 1.14f else 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 720, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "mic_ring_pulse"
+    )
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            isRecording -> MaterialTheme.colorScheme.primary
+            isTranscribing -> MaterialTheme.colorScheme.secondaryContainer
+            hasPendingRecording -> MaterialTheme.colorScheme.tertiaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mic_bg_color"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            isRecording -> MaterialTheme.colorScheme.onPrimary
+            isTranscribing -> MaterialTheme.colorScheme.onSecondaryContainer
+            hasPendingRecording -> MaterialTheme.colorScheme.onTertiaryContainer
+            else -> MaterialTheme.colorScheme.primary
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "mic_fg_color"
     )
 
     val barFactors = remember { listOf(0.45f, 0.72f, 0.95f, 0.65f, 1.0f, 0.7f, 0.9f, 0.68f, 0.42f) }
@@ -782,13 +767,13 @@ private fun VoiceWaveformVisualizer(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .height(68.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         barFactors.take(4).forEachIndexed { idx, factor ->
             WaveformBar(
-                active = isListening,
+                active = isActive,
                 targetFraction = normalizedLevel * factor,
                 delayIndex = idx
             )
@@ -797,39 +782,71 @@ private fun VoiceWaveformVisualizer(
 
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 8.dp)
+            modifier = Modifier.padding(horizontal = 10.dp)
         ) {
-            if (isListening) {
+            if (isActive) {
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(58.dp)
                         .scale(pulseScale)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        .background(
+                            MaterialTheme.colorScheme.primary.copy(
+                                alpha = if (isRecording) 0.22f else 0.14f
+                            )
+                        )
                 )
             }
-            FilledTonalIconButton(
-                onClick = {},
-                enabled = false,
-                modifier = Modifier.size(48.dp)
+            IconButton(
+                onClick = onMicClick,
+                enabled = !isTranscribing,
+                interactionSource = interactionSource,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = containerColor,
+                    contentColor = contentColor,
+                    disabledContainerColor = containerColor,
+                    disabledContentColor = contentColor
+                ),
+                modifier = Modifier
+                    .size(56.dp)
+                    .scale(pressScale)
+                    .clip(CircleShape)
+                    .testTag("voice_to_text_mic_button")
             ) {
-                Icon(
-                    imageVector = if (isListening && !isTranscribing) AppIcons.Mic else AppIcons.GraphicEq,
-                    contentDescription = null,
-                    tint = if (isListening) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                AnimatedContent(
+                    targetState = Triple(isRecording, isTranscribing, hasPendingRecording),
+                    transitionSpec = {
+                        (fadeIn(tween(160)) + scaleIn(initialScale = 0.8f)) togetherWith
+                            (fadeOut(tween(120)) + scaleOut(targetScale = 0.8f))
                     },
-                    modifier = Modifier.size(22.dp)
-                )
+                    label = "mic_icon_transition"
+                ) { (recording, transcribing, pendingRetry) ->
+                    if (transcribing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.4.dp,
+                            color = contentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = AppIcons.Mic,
+                            contentDescription = when {
+                                recording -> "停止录音并转文字"
+                                pendingRetry -> "重试语音转文字"
+                                else -> "开始语音录音"
+                            },
+                            tint = contentColor,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
             }
         }
 
         barFactors.drop(5).forEachIndexed { idx, factor ->
             Spacer(modifier = Modifier.width(5.dp))
             WaveformBar(
-                active = isListening,
+                active = isActive,
                 targetFraction = normalizedLevel * factor,
                 delayIndex = idx + 5
             )

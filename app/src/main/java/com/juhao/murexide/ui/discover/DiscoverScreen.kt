@@ -124,7 +124,8 @@ fun DiscoverScreen(
     val tabs = listOf(
         DiscoverTab.BOTS to "机器人广场",
         DiscoverTab.GROUPS to "群聊推荐",
-        DiscoverTab.LAKESIDE to "湖畔"
+        DiscoverTab.LAKESIDE to "湖畔",
+        DiscoverTab.MUSIC to "音乐"
     )
     val selectedIndex = tabs.indexOfFirst { it.first == uiState.currentTab }.coerceAtLeast(0)
 
@@ -325,6 +326,10 @@ fun DiscoverScreen(
                     token = token,
                     contentPadding = combinedPadding,
                     toolbarState = lakesideToolbarState
+                )
+
+                DiscoverTab.MUSIC -> com.juhao.murexide.music.MusicHubScreen(
+                    contentPadding = combinedPadding
                 )
             }
         }

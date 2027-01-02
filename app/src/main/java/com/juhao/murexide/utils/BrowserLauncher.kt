@@ -7,9 +7,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import com.juhao.murexide.browser.BrowserStorage
+import com.juhao.murexide.repository.ExternalContentParserRepository
 import com.juhao.murexide.ui.community.ba.BaDetailActivity
 import com.juhao.murexide.ui.community.detail.PostDetailActivity
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
+import com.juhao.murexide.ui.reader.ContentReaderActivity
 import com.juhao.murexide.ui.webview.WebViewActivity
 
 object BrowserLauncher {
@@ -17,7 +19,13 @@ object BrowserLauncher {
         val trimmed = UrlSchemeHandler.normalizeUrl(url)
         if (trimmed.isBlank()) return
         if (openInApp(context, trimmed)) return
-        val useBuiltIn = runCatching {
+        openRawInBrowser(context, trimmed)
+    }
+
+    fun openRawInBrowser(context: Context, url: String, preferBuiltIn: Boolean? = null) {
+        val trimmed = UrlSchemeHandler.normalizeUrl(url)
+        if (trimmed.isBlank()) return
+        val useBuiltIn = preferBuiltIn ?: runCatching {
             BrowserStorage.getInstance(context).currentSettings.useBuiltInBrowser
         }.getOrDefault(true)
         val lower = trimmed.lowercase()
@@ -27,7 +35,6 @@ object BrowserLauncher {
         }
         if (lower.startsWith("www.")) {
             val withHttps = "https://$trimmed"
-            if (openInApp(context, withHttps)) return
             if (useBuiltIn) WebViewActivity.start(context, withHttps) else openExternal(context, withHttps)
             return
         }
@@ -81,6 +88,12 @@ object BrowserLauncher {
                 BaDetailActivity.start(context, boardId)
                 return true
             }
+        }
+
+        // 多平台免登录原生速览（B站、酷安、抖音、快手、小红书、知乎、微博、今日头条、GitHub）
+        if (ExternalContentParserRepository.isSupportedShareUrl(normalizedHttp)) {
+            ContentReaderActivity.start(context, normalizedHttp)
+            return true
         }
 
         return false

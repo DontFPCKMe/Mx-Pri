@@ -30,6 +30,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
@@ -87,6 +88,8 @@ class LiveRoomActivity : ComponentActivity() {
     private var roomState by mutableStateOf(LiveRoomUiState())
     private var minimized by mutableStateOf(false)
     private val activeDialog = mutableStateOf<LiveRoomDialogState?>(null)
+    private var screenShareConfig by mutableStateOf(ScreenShareConfig())
+    private var selectedOverlayUri: android.net.Uri? = null
     private var miniWindowX = -1
     private var miniWindowY = -1
 
@@ -134,6 +137,30 @@ class LiveRoomActivity : ComponentActivity() {
         } else {
             Toast.makeText(this, pendingActionPermissionMessage, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private val overlayMediaPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        selectedOverlayUri = uri
+        val mime = contentResolver.getType(uri).orEmpty()
+        val isVideo = mime.startsWith("video/", ignoreCase = true)
+        val displayName = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull().orEmpty().ifBlank { if (isVideo) "叠加视频" else "叠加图片" }
+        val updatedOverlay = screenShareConfig.overlay.copy(
+            uriString = uri.toString(),
+            isVideo = isVideo,
+            displayName = displayName,
+            enabled = true,
+            version = System.currentTimeMillis()
+        )
+        screenShareConfig = screenShareConfig.copy(overlay = updatedOverlay)
+        pushOverlayToWebView(updatedOverlay)
+        openScreenShareSettingsDialog()
     }
 
     private val screenCaptureLauncher = registerForActivityResult(
@@ -424,6 +451,8 @@ class LiveRoomActivity : ComponentActivity() {
             }
         }
         if (roomState.screenOn) {
+            options.add("屏幕共享画质与叠加设置")
+            actions.add { openScreenShareSettingsDialog() }
             options.add(
                 if (roomState.audioOn) "停止屏幕共享（保留声音）" else "停止屏幕共享"
             )
@@ -435,20 +464,8 @@ class LiveRoomActivity : ComponentActivity() {
                 }
             }
         } else {
-            options.add("共享屏幕")
-            actions.add {
-                if (roomState.camOn) {
-                    evaluateJs("window.liveToggleCamera && window.liveToggleCamera()")
-                }
-                if (roomState.audioOn && roomState.audioOnly) {
-                    val mode = roomState.screenAudioMode
-                    evaluateJs(
-                        "window.liveRestartScreenShare && window.liveRestartScreenShare(${JSONObject.quote(mode)})"
-                    )
-                } else {
-                    evaluateJs("window.liveStartScreenShare && window.liveStartScreenShare()")
-                }
-            }
+            options.add("共享屏幕（画质 / 通道 / 叠加）")
+            actions.add { openScreenShareSettingsDialog() }
         }
         activeDialog.value = LiveRoomDialogState.Options(
             title = "视频",
@@ -456,6 +473,81 @@ class LiveRoomActivity : ComponentActivity() {
                 LiveRoomDialogOption(label) { actions.getOrNull(index)?.invoke() }
             }
         )
+    }
+
+    private fun openScreenShareSettingsDialog() {
+        activeDialog.value = LiveRoomDialogState.ScreenShareSettings(
+            config = screenShareConfig,
+            isCurrentlySharing = roomState.screenOn,
+            onFetchRoomRtmp = { onLoaded ->
+                lifecycleScope.launch {
+                    repository.getLiveStreamInfo(roomConfig.userToken, roomConfig.roomId)
+                        .onSuccess { info ->
+                            screenShareConfig = screenShareConfig.copy(
+                                rtmpUrl = info.url,
+                                rtmpStreamKey = info.streamKey
+                            )
+                            onLoaded(info.url, info.streamKey)
+                            Toast.makeText(this@LiveRoomActivity, "已填入房间推流信息", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure {
+                            Toast.makeText(
+                                this@LiveRoomActivity,
+                                it.message ?: "获取推流信息失败",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                }
+            },
+            onPickOverlayMedia = { latestDraft ->
+                screenShareConfig = latestDraft
+                runCatching {
+                    overlayMediaPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                }.onFailure {
+                    Toast.makeText(this, "无法打开媒体选择器", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOverlayChanged = { updatedOverlay ->
+                if (!updatedOverlay.hasMedia) {
+                    selectedOverlayUri = null
+                }
+                screenShareConfig = screenShareConfig.copy(overlay = updatedOverlay)
+                pushOverlayToWebView(updatedOverlay)
+            },
+            onConfirmStart = { confirmed ->
+                screenShareConfig = confirmed
+                if (confirmed.channel == ScreenShareChannel.RTMP_PUSH &&
+                    (confirmed.rtmpUrl.isBlank() || (!confirmed.rtmpUrl.startsWith("rtmp://", true) && !confirmed.rtmpUrl.startsWith("rtmps://", true)))
+                ) {
+                    Toast.makeText(this, "请先填入有效的 RTMP 推流地址与推流码", Toast.LENGTH_SHORT).show()
+                    openScreenShareSettingsDialog()
+                    return@ScreenShareSettings
+                }
+                if (roomState.camOn) {
+                    evaluateJs("window.liveToggleCamera && window.liveToggleCamera()")
+                }
+                val resolved = ScreenQualityCalculator.resolve(this, confirmed)
+                val payload = JSONObject().apply {
+                    put("width", resolved.width)
+                    put("height", resolved.height)
+                    put("fps", resolved.fps)
+                    put("bitrate", resolved.bitrate)
+                    put("audioMode", if (confirmed.channel == ScreenShareChannel.RTMP_PUSH) "none" else confirmed.audioMode)
+                    put("channel", confirmed.channel.id)
+                    put("rtmpUrl", confirmed.rtmpUrl)
+                    put("rtmpStreamKey", confirmed.rtmpStreamKey)
+                    put("overlay", confirmed.overlay.toJsJson())
+                }
+                evaluateJs("window.liveStartScreenShareWithConfig && window.liveStartScreenShareWithConfig($payload);")
+            }
+        )
+    }
+
+    private fun pushOverlayToWebView(overlay: ScreenOverlayItem) {
+        val json = overlay.toJsJson().toString()
+        evaluateJs("window.liveUpdateScreenOverlay && window.liveUpdateScreenOverlay($json);")
     }
 
     private fun showAudioSourceDialog() {
@@ -740,6 +832,15 @@ class LiveRoomActivity : ComponentActivity() {
                     url.host == ASSET_HOST && url.path == "/assets/live/screen-audio"
                 ) {
                     return streamResponse("application/octet-stream", LiveScreenCaptureBus.claimAudio())
+                }
+                if (resourceRequest.method == "GET" && url.scheme == "https" &&
+                    url.host == ASSET_HOST && url.path == "/assets/live/overlay-media"
+                ) {
+                    val uri = selectedOverlayUri ?: return streamResponse("application/octet-stream", null)
+                    val mime = contentResolver.getType(uri)?.ifBlank { "application/octet-stream" }
+                        ?: "application/octet-stream"
+                    val stream = runCatching { contentResolver.openInputStream(uri) }.getOrNull()
+                    return streamResponse(mime, stream)
                 }
                 if (url.scheme == "https" && url.host == ASSET_HOST) {
                     return when (url.path) {

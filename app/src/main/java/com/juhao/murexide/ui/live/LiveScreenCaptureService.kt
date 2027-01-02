@@ -124,7 +124,10 @@ internal data class ScreenCaptureOptions(
     val fps: Int = 30,
     val bitrate: Int = 4_000_000,
     val audioMode: String = "none",
-    val audioOnly: Boolean = false
+    val audioOnly: Boolean = false,
+    val channel: String = "camera",
+    val rtmpUrl: String = "",
+    val rtmpStreamKey: String = ""
 ) {
     companion object {
         fun parse(raw: String?): ScreenCaptureOptions {
@@ -147,7 +150,21 @@ internal data class ScreenCaptureOptions(
             val mode = json.optString("audioMode", "none")
                 .let { if (it == "system" || it == "mic" || it == "mix") it else "none" }
             val audioOnly = json.optBoolean("audioOnly", false) && mode != "none"
-            return ScreenCaptureOptions(width, height, fps, bitrate, mode, audioOnly)
+            val channel = json.optString("channel", "camera")
+                .let { if (it == "rtmp" || it == "screen" || it == "camera") it else "camera" }
+            val rtmpUrl = json.optString("rtmpUrl", "").trim()
+            val rtmpStreamKey = json.optString("rtmpStreamKey", "").trim()
+            return ScreenCaptureOptions(
+                width = width,
+                height = height,
+                fps = fps,
+                bitrate = bitrate,
+                audioMode = mode,
+                audioOnly = audioOnly,
+                channel = channel,
+                rtmpUrl = rtmpUrl,
+                rtmpStreamKey = rtmpStreamKey
+            )
         }
 
         private fun automaticBitrate(width: Int, height: Int, fps: Int): Int {
@@ -228,8 +245,17 @@ internal object LiveScreenCaptureBus {
         }
     }
 
-    fun emit(state: String, message: String = "", width: Int = 0, height: Int = 0,
-             fps: Int = 0, audioMode: String = "none", audioOnly: Boolean = false) {
+    fun emit(
+        state: String,
+        message: String = "",
+        width: Int = 0,
+        height: Int = 0,
+        fps: Int = 0,
+        audioMode: String = "none",
+        audioOnly: Boolean = false,
+        channel: String = "camera",
+        bitrate: Int = 0
+    ) {
         val payload = JSONObject()
             .put("state", state)
             .put("message", message)
@@ -238,6 +264,8 @@ internal object LiveScreenCaptureBus {
             .put("fps", fps)
             .put("audioMode", audioMode)
             .put("audioOnly", audioOnly)
+            .put("channel", channel)
+            .put("bitrate", bitrate)
             .toString()
         val current = listener ?: return
         Handler(Looper.getMainLooper()).post { current(payload) }
@@ -293,6 +321,9 @@ class LiveScreenCaptureService : Service() {
                         .put("bitrate", options.bitrate)
                         .put("audioMode", options.audioMode)
                         .put("audioOnly", options.audioOnly)
+                        .put("channel", options.channel)
+                        .put("rtmpUrl", options.rtmpUrl)
+                        .put("rtmpStreamKey", options.rtmpStreamKey)
                         .toString()
                 )
             }
@@ -314,6 +345,7 @@ class LiveScreenCaptureService : Service() {
     private var encoder: MediaCodec? = null
     private var encoderThread: Thread? = null
     private var audioThread: Thread? = null
+    @Volatile private var rtmpPusher: RtmpScreenPusher? = null
     private val records = mutableListOf<AudioRecord>()
     private val audioReaderThreads = mutableListOf<Thread>()
 
@@ -470,22 +502,26 @@ class LiveScreenCaptureService : Service() {
                     Handler(Looper.getMainLooper())
                 )
                 virtualDisplay = virtual
-                encoderThread = Thread({ encodeLoop(codec) }, "mx-screen-video").also { it.start() }
+                encoderThread = Thread({ encodeLoop(codec, options) }, "mx-screen-video").also { it.start() }
             }
-            if (options.audioMode != "none") {
+            if (options.audioMode != "none" && options.channel != "rtmp") {
                 audioThread = Thread({ audioLoop(mediaProjection, options.audioMode) }, "mx-screen-audio").also {
                     it.start()
                 }
             }
-            LiveScreenCaptureBus.emit(
-                "started",
-                "",
-                if (options.audioOnly) 0 else options.width,
-                if (options.audioOnly) 0 else options.height,
-                options.fps,
-                options.audioMode,
-                options.audioOnly
-            )
+            if (options.channel != "rtmp") {
+                LiveScreenCaptureBus.emit(
+                    state = "started",
+                    message = "",
+                    width = if (options.audioOnly) 0 else options.width,
+                    height = if (options.audioOnly) 0 else options.height,
+                    fps = options.fps,
+                    audioMode = options.audioMode,
+                    audioOnly = options.audioOnly,
+                    channel = options.channel,
+                    bitrate = options.bitrate
+                )
+            }
         } catch (error: Throwable) {
             LiveScreenCaptureBus.emit("error", "屏幕编码启动失败：${error.message ?: error.javaClass.simpleName}")
             stopCapture()
@@ -493,7 +529,43 @@ class LiveScreenCaptureService : Service() {
         }
     }
 
-    private fun encodeLoop(codec: MediaCodec) {
+    private fun encodeLoop(codec: MediaCodec, options: ScreenCaptureOptions) {
+        val isRtmpMode = options.channel == "rtmp"
+        val pusher: RtmpScreenPusher? = if (isRtmpMode) {
+            val created = RtmpScreenPusher(
+                rtmpBaseUrl = options.rtmpUrl,
+                streamKey = options.rtmpStreamKey,
+                width = options.width,
+                height = options.height,
+                fps = options.fps,
+                bitrateBps = options.bitrate
+            )
+            val result = created.connect()
+            if (result.isFailure) {
+                LiveScreenCaptureBus.emit(
+                    "error",
+                    "RTMP 推流连接失败：${result.exceptionOrNull()?.message ?: "请检查推流地址与推流码"}"
+                )
+                stopCapture()
+                stopSelf()
+                return
+            }
+            rtmpPusher = created
+            LiveScreenCaptureBus.emit(
+                state = "started",
+                message = "RTMP 推流已连接",
+                width = options.width,
+                height = options.height,
+                fps = options.fps,
+                audioMode = "none",
+                audioOnly = false,
+                channel = "rtmp",
+                bitrate = options.bitrate
+            )
+            created
+        } else {
+            null
+        }
         val info = MediaCodec.BufferInfo()
         val pipe = liveVideoPipe
         var codecConfig = ByteArray(0)
@@ -548,7 +620,9 @@ class LiveScreenCaptureService : Service() {
                             }
                             if (!configSent && codecConfig.isNotEmpty()) sendConfig(codecConfig)
                         }
-                        if (pipe != null) {
+                        if (isRtmpMode) {
+                            pusher?.sendH264Frame(frame, key)
+                        } else if (pipe != null) {
                             val packet = ByteArray(frame.size + 1)
                             packet[0] = if (key) VIDEO_PACKET_KEY else VIDEO_PACKET_DELTA
                             System.arraycopy(frame, 0, packet, 1, frame.size)
@@ -910,6 +984,8 @@ class LiveScreenCaptureService : Service() {
             records.forEach { runCatching { it.stop() }.let { }; runCatching { it.release() }.let { } }
             records.clear()
         }
+        runCatching { rtmpPusher?.close() }.let { }
+        rtmpPusher = null
         runCatching { projection?.stop() }.let { }
         projection = null
         liveVideoPipe = null

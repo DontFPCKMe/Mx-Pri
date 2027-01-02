@@ -61,6 +61,15 @@ internal sealed interface LiveRoomDialogState {
         val streamKey: String,
         val onCopy: (String) -> Unit
     ) : LiveRoomDialogState
+
+    data class ScreenShareSettings(
+        val config: ScreenShareConfig,
+        val isCurrentlySharing: Boolean,
+        val onFetchRoomRtmp: (onLoaded: (String, String) -> Unit) -> Unit,
+        val onPickOverlayMedia: (ScreenShareConfig) -> Unit,
+        val onOverlayChanged: (ScreenOverlayItem) -> Unit,
+        val onConfirmStart: (ScreenShareConfig) -> Unit
+    ) : LiveRoomDialogState
 }
 
 internal data class LiveRoomDialogOption(
@@ -150,6 +159,7 @@ private fun LiveRoomDialogHost(
         is LiveRoomDialogState.Input -> InputDialog(state, onDismiss)
         is LiveRoomDialogState.Confirm -> ConfirmDialog(state, onDismiss)
         is LiveRoomDialogState.StreamInfo -> StreamInfoDialog(state, onDismiss)
+        is LiveRoomDialogState.ScreenShareSettings -> ScreenShareConfigDialog(state, onDismiss)
     }
 }
 
