@@ -68,6 +68,9 @@ class SettingsStorage(private val context: Context) {
         private val BIG_SCREEN_KEY = booleanPreferencesKey("big_screen")
         private val UPDATE_CHANNEL_KEY = stringPreferencesKey("update_channel")
         private val AUTO_UPDATE_CHECK_KEY = booleanPreferencesKey("auto_update_check")
+        private val UPDATE_SOURCE_MODE_KEY = stringPreferencesKey("update_source_mode")
+        private val UPDATE_CUSTOM_MIRROR_KEY = stringPreferencesKey("update_custom_mirror")
+        private val UPDATE_REPO_OVERRIDE_KEY = stringPreferencesKey("update_repo_override")
         private val FLOAT_BOTTOM_BAR_KEY = booleanPreferencesKey("float_bottom_bar")
         private val HOME_BOTTOM_BAR_ITEMS_KEY = stringSetPreferencesKey("home_bottom_bar_items")
         private val SHOW_STICKY_KEY = booleanPreferencesKey("show_sticky")
@@ -209,6 +212,18 @@ class SettingsStorage(private val context: Context) {
     val autoUpdateCheckFlow = preferenceFlow(AUTO_UPDATE_CHECK_KEY, false)
     suspend fun getAutoUpdateCheck() = getPreference(AUTO_UPDATE_CHECK_KEY, false)
     suspend fun setAutoUpdateCheck(enabled: Boolean) = setPreference(AUTO_UPDATE_CHECK_KEY, enabled)
+
+    val updateSourceModeFlow = preferenceFlow(UPDATE_SOURCE_MODE_KEY, "official")
+    suspend fun getUpdateSourceMode() = getPreference(UPDATE_SOURCE_MODE_KEY, "official")
+    suspend fun setUpdateSourceMode(mode: String) = setPreference(UPDATE_SOURCE_MODE_KEY, mode)
+
+    val updateCustomMirrorFlow = preferenceFlow(UPDATE_CUSTOM_MIRROR_KEY, "")
+    suspend fun getUpdateCustomMirror() = getPreference(UPDATE_CUSTOM_MIRROR_KEY, "")
+    suspend fun setUpdateCustomMirror(prefix: String) = setPreference(UPDATE_CUSTOM_MIRROR_KEY, prefix.trim())
+
+    val updateRepoOverrideFlow = preferenceFlow(UPDATE_REPO_OVERRIDE_KEY, "")
+    suspend fun getUpdateRepoOverride() = getPreference(UPDATE_REPO_OVERRIDE_KEY, "")
+    suspend fun setUpdateRepoOverride(repo: String) = setPreference(UPDATE_REPO_OVERRIDE_KEY, repo.trim())
 
     val showStickyFlow = preferenceFlow(SHOW_STICKY_KEY, true)
     suspend fun getShowSticky() = getPreference(SHOW_STICKY_KEY, true)

@@ -354,15 +354,6 @@ private fun MineContent(
             onClick = { onTokenCenterClick(0) }
         )
         InfoItem(
-            icon = AppIcons.MonetizationOn,
-            title = "金币收支记录",
-            value = "查看近期金币流水明细",
-            endIcon = AppIcons.ChevronRight,
-            isTop = false,
-            isBottom = false,
-            onClick = onCoinRecordsClick
-        )
-        InfoItem(
             icon = AppIcons.CardGiftcard,
             title = "邀请与内测计划",
             value = "查看公测进度、排行榜与提交内测申请",
@@ -603,14 +594,6 @@ private fun ProfileCard(
                     label = "金币",
                     value = formattedCoin,
                     onClick = onCoinClick,
-                    modifier = Modifier.weight(1f)
-                )
-
-                ProfileStat(
-                    icon = AppIcons.SmartToy,
-                    label = "Token",
-                    value = formattedToken,
-                    onClick = onTokenClick,
                     modifier = Modifier.weight(1f)
                 )
             }

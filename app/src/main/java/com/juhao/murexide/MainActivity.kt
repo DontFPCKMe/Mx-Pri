@@ -683,7 +683,10 @@ fun MainScreen(
         if (!settingsStorage.getAutoUpdateCheck()) return@LaunchedEffect
         val info = checkForUpdateWithDetails(
             context = context,
-            includeBuilds = settingsStorage.getUpdateChannel() != "stable"
+            repoSlugOverride = settingsStorage.getUpdateRepoOverride(),
+            includeBuilds = settingsStorage.getUpdateChannel() != "stable",
+            sourceMode = settingsStorage.getUpdateSourceMode(),
+            customMirrorPrefix = settingsStorage.getUpdateCustomMirror()
         )
         if (info.shouldUpdate) pendingUpdate = info
     }

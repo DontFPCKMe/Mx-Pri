@@ -15,13 +15,23 @@ data class BrowserSettings(
     val doNotTrack: Boolean = false,
     val blockImages: Boolean = false,
     val blockPopups: Boolean = true,
-    val forceDarkMode: Boolean = false
+    val forceDarkMode: Boolean = false,
+    val remoteScriptSourceMode: String = SCRIPT_SOURCE_OFFICIAL,
+    val customScriptMirrorPrefix: String = ""
 ) {
     companion object {
         const val UA_MODE_DEFAULT = "default"
         const val UA_MODE_DESKTOP = "desktop"
         const val UA_MODE_MOBILE_CHROME = "mobile_chrome"
         const val UA_MODE_CUSTOM = "custom"
+
+        const val SCRIPT_SOURCE_OFFICIAL = "official"
+        const val SCRIPT_SOURCE_MIRROR_GHFAST = "mirror_ghfast"
+        const val SCRIPT_SOURCE_MIRROR_GHPROXY = "mirror_ghproxy"
+        const val SCRIPT_SOURCE_CUSTOM = "custom"
+
+        const val DEFAULT_SCRIPT_MIRROR_GHFAST = "https://ghfast.top/"
+        const val DEFAULT_SCRIPT_MIRROR_GHPROXY = "https://gh-proxy.com/"
 
         const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -35,13 +45,13 @@ data class BrowserSettings(
         ): String {
             if (sessionDesktopOverride == true) return DESKTOP_USER_AGENT
             if (sessionDesktopOverride == false && settings.userAgentMode == UA_MODE_DESKTOP) {
-                return "$defaultWebViewUa Murexide"
+                return "$defaultWebViewUa MurexideX"
             }
             return when (settings.userAgentMode) {
                 UA_MODE_DESKTOP -> DESKTOP_USER_AGENT
                 UA_MODE_MOBILE_CHROME -> MOBILE_CHROME_USER_AGENT
-                UA_MODE_CUSTOM -> settings.customUserAgent.trim().ifBlank { "$defaultWebViewUa Murexide" }
-                else -> "$defaultWebViewUa Murexide"
+                UA_MODE_CUSTOM -> settings.customUserAgent.trim().ifBlank { "$defaultWebViewUa MurexideX" }
+                else -> "$defaultWebViewUa MurexideX"
             }
         }
     }
@@ -131,7 +141,7 @@ data class UserScriptItem(
 
         const val SAMPLE_SCRIPT_TEMPLATE = """// ==UserScript==
 // @name         自定义脚本示例
-// @namespace    https://murexide.local/
+// @namespace    https://murexidex.local/
 // @version      1.0.0
 // @description  在匹配网页上注入样式或增强体验
 // @match        *://*/*
@@ -146,3 +156,33 @@ data class UserScriptItem(
 """
     }
 }
+
+enum class UserScriptStoreSource(val label: String, val badge: String) {
+    SCRIPTCAT("脚本猫 ScriptCat", "国内高速"),
+    GREASYFORK_MIRROR("GreasyFork 镜像", "镜像加速"),
+    GREASYFORK_OFFICIAL("GreasyFork 官方", "官方源")
+}
+
+enum class UserScriptStoreSort(val label: String) {
+    POPULAR("今日热门"),
+    INSTALLS("总安装量"),
+    RATING("最高评分"),
+    UPDATED("最近更新")
+}
+
+@Immutable
+data class StoreUserScript(
+    val uniqueKey: String,
+    val remoteId: String,
+    val name: String,
+    val description: String,
+    val author: String,
+    val version: String,
+    val dailyInstalls: Long,
+    val totalInstalls: Long,
+    val ratingScore: Double,
+    val updatedLabel: String,
+    val homepageUrl: String,
+    val codeUrl: String,
+    val source: UserScriptStoreSource
+)

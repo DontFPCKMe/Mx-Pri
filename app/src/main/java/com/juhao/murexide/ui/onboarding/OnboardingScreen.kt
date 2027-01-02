@@ -60,7 +60,7 @@ private data class OnboardingPage(
 private val onboardingPages = listOf(
     OnboardingPage(
         eyebrow = "云湖第三方客户端",
-        title = "欢迎使用\nMurexide",
+        title = "欢迎使用\nMurexideX",
         description = "为云湖打造的新一代客户端，聊天、社区与发现都焕然一新。",
         features = listOf("消息", "社区", "发现")
     ),

@@ -53,7 +53,10 @@ class BrowserStorage private constructor(private val appContext: Context) {
         withContext(Dispatchers.IO) {
             synchronized(ioLock) {
                 val updated = transform(_settings.value).let {
-                    it.copy(textZoom = it.textZoom.coerceIn(75, 150))
+                    it.copy(
+                        textZoom = it.textZoom.coerceIn(75, 150),
+                        customScriptMirrorPrefix = it.customScriptMirrorPrefix.trim()
+                    )
                 }
                 saveSettingsInternal(updated)
                 _settings.value = updated
@@ -171,28 +174,59 @@ class BrowserStorage private constructor(private val appContext: Context) {
         }
     }
 
-    suspend fun importUserScriptFromUrl(rawUrl: String): Result<UserScriptItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchRemoteScriptCode(
+        rawUrl: String,
+        sourceModeOverride: String? = null,
+        customMirrorOverride: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         val normalizedUrl = rawUrl.trim()
-        val fetched = BrowserNetworkFetcher.fetchText(
-            rawUrl = normalizedUrl,
-            maxBytes = MAX_SCRIPT_BYTES
-        ).getOrElse { return@withContext Result.failure(it) }
-
-        val code = fetched.body
-        if (code.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("脚本内容为空"))
+        val settings = _settings.value
+        val mode = sourceModeOverride ?: settings.remoteScriptSourceMode
+        val customPrefix = customMirrorOverride ?: settings.customScriptMirrorPrefix
+        val candidates = BrowserMirrorResolver.buildCandidateUrls(normalizedUrl, mode, customPrefix)
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            val fetched = BrowserNetworkFetcher.fetchText(
+                rawUrl = candidate,
+                maxBytes = MAX_SCRIPT_BYTES
+            )
+            if (fetched.isSuccess) {
+                val body = fetched.getOrThrow().body
+                if (body.isNotBlank() && !looksLikeHtmlErrorPage(body)) {
+                    return@withContext Result.success(body)
+                }
+                lastError = IllegalStateException("远程返回了非脚本页面内容")
+            } else {
+                lastError = fetched.exceptionOrNull()
+            }
         }
+        Result.failure(lastError ?: IllegalStateException("下载远程脚本失败"))
+    }
+
+    suspend fun importUserScriptFromUrl(
+        rawUrl: String,
+        sourceModeOverride: String? = null,
+        customMirrorOverride: String? = null,
+        fallbackName: String? = null
+    ): Result<UserScriptItem> = withContext(Dispatchers.IO) {
+        val normalizedUrl = rawUrl.trim()
+        val code = fetchRemoteScriptCode(
+            rawUrl = normalizedUrl,
+            sourceModeOverride = sourceModeOverride,
+            customMirrorOverride = customMirrorOverride
+        ).getOrElse { return@withContext Result.failure(it) }
 
         val existing = _userScripts.value.firstOrNull {
             it.sourceUrl.isNotBlank() && it.sourceUrl.equals(normalizedUrl, ignoreCase = true)
         }
-        val fallbackName = deriveNameFromUrl(normalizedUrl, "未命名脚本")
+        val effectiveFallback = fallbackName?.trim()?.takeIf { it.isNotBlank() }
+            ?: deriveNameFromUrl(normalizedUrl, "未命名脚本")
         val parsed = BrowserUserScriptEngine.parseScript(
             rawCode = code,
             existingId = existing?.id ?: generateSafeId("us"),
             sourceUrl = normalizedUrl,
             enabled = existing?.enabled ?: true,
-            fallbackName = fallbackName
+            fallbackName = effectiveFallback
         )
         saveUserScript(parsed)
         Result.success(parsed)
@@ -261,7 +295,7 @@ class BrowserStorage private constructor(private val appContext: Context) {
         if (target.sourceUrl.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("本地脚本没有远程更新地址"))
         }
-        importUserScriptFromUrl(target.sourceUrl)
+        importUserScriptFromUrl(target.sourceUrl, fallbackName = target.name)
     }
 
     suspend fun clearBrowserCacheAndCookies() = withContext(Dispatchers.Main) {
@@ -279,6 +313,13 @@ class BrowserStorage private constructor(private val appContext: Context) {
             tempWebView.clearFormData()
             tempWebView.destroy()
         }
+    }
+
+    private fun looksLikeHtmlErrorPage(body: String): Boolean {
+        val trimmed = body.trimStart()
+        return (trimmed.startsWith("<!DOCTYPE html", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true)) &&
+            !trimmed.contains("==UserScript==")
     }
 
     private fun resolveSafeSubscriptionFile(id: String): File? {
@@ -311,7 +352,12 @@ class BrowserStorage private constructor(private val appContext: Context) {
                 doNotTrack = obj.optBoolean("doNotTrack", false),
                 blockImages = obj.optBoolean("blockImages", false),
                 blockPopups = obj.optBoolean("blockPopups", true),
-                forceDarkMode = obj.optBoolean("forceDarkMode", false)
+                forceDarkMode = obj.optBoolean("forceDarkMode", false),
+                remoteScriptSourceMode = obj.optString(
+                    "remoteScriptSourceMode",
+                    BrowserSettings.SCRIPT_SOURCE_OFFICIAL
+                ),
+                customScriptMirrorPrefix = obj.optString("customScriptMirrorPrefix", "")
             )
         }.getOrDefault(BrowserSettings())
     }
@@ -330,6 +376,8 @@ class BrowserStorage private constructor(private val appContext: Context) {
             put("blockImages", settings.blockImages)
             put("blockPopups", settings.blockPopups)
             put("forceDarkMode", settings.forceDarkMode)
+            put("remoteScriptSourceMode", settings.remoteScriptSourceMode)
+            put("customScriptMirrorPrefix", settings.customScriptMirrorPrefix)
         }
         settingsFile.writeText(obj.toString(), Charsets.UTF_8)
     }
@@ -467,7 +515,7 @@ class BrowserStorage private constructor(private val appContext: Context) {
     }
 
     companion object {
-        const val MAX_FILTER_BYTES = 6 * 1024 * 1024
+        const val MAX_FILTER_BYTES = 10 * 1024 * 1024
         const val MAX_SCRIPT_BYTES = 1 * 1024 * 1024
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{3,48}$")
 
@@ -484,6 +532,62 @@ class BrowserStorage private constructor(private val appContext: Context) {
     }
 }
 
+internal object BrowserMirrorResolver {
+    private const val GREASYFORK_MIRROR_HOST = "gf.qytechs.cn"
+
+    fun resolveMirrorPrefix(mode: String, customPrefix: String): String? {
+        val raw = when (mode) {
+            BrowserSettings.SCRIPT_SOURCE_OFFICIAL -> return null
+            BrowserSettings.SCRIPT_SOURCE_MIRROR_GHFAST -> BrowserSettings.DEFAULT_SCRIPT_MIRROR_GHFAST
+            BrowserSettings.SCRIPT_SOURCE_MIRROR_GHPROXY -> BrowserSettings.DEFAULT_SCRIPT_MIRROR_GHPROXY
+            BrowserSettings.SCRIPT_SOURCE_CUSTOM -> customPrefix.trim()
+            else -> return null
+        }
+        val parsed = raw.toHttpUrlOrNull() ?: return null
+        if (parsed.scheme != "https") return null
+        return if (raw.endsWith("/")) raw else "$raw/"
+    }
+
+    fun buildCandidateUrls(
+        rawUrl: String,
+        sourceMode: String,
+        customMirrorPrefix: String
+    ): List<String> {
+        val trimmed = rawUrl.trim()
+        val parsed = trimmed.toHttpUrlOrNull() ?: return listOf(trimmed)
+        if (sourceMode == BrowserSettings.SCRIPT_SOURCE_OFFICIAL) {
+            return listOf(trimmed)
+        }
+        val host = parsed.host.lowercase()
+        val candidates = linkedSetOf<String>()
+
+        if (host == "greasyfork.org" || host == "update.greasyfork.org" || host == "api.greasyfork.org") {
+            val gfMirror = parsed.newBuilder()
+                .scheme("https")
+                .host(GREASYFORK_MIRROR_HOST)
+                .build()
+                .toString()
+            candidates.add(gfMirror)
+        }
+
+        val prefix = resolveMirrorPrefix(sourceMode, customMirrorPrefix)
+        if (prefix != null && (
+                host == "github.com" ||
+                host == "raw.githubusercontent.com" ||
+                host == "gist.githubusercontent.com" ||
+                host == "greasyfork.org" ||
+                host == "update.greasyfork.org" ||
+                sourceMode == BrowserSettings.SCRIPT_SOURCE_CUSTOM
+            )
+        ) {
+            candidates.add("$prefix$trimmed")
+        }
+
+        candidates.add(trimmed)
+        return candidates.toList()
+    }
+}
+
 internal data class FetchedRemoteText(
     val finalUrl: String,
     val body: String
@@ -493,24 +597,28 @@ internal data class FetchedRemoteText(
  * 安全的远程规则/脚本下载器：
  * - 仅允许 http:// 与 https:// 协议
  * - 阻止访问本机回环、局域网与内网地址
- * - 手动校验重定向目标，限制单次响应体积与超时
+ * - 手动校验重定向目标，限制单次响应体积（规则最高 10MB，脚本最高 1MB）与超时
  */
 internal object BrowserNetworkFetcher {
     private const val MAX_REDIRECTS = 5
     private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 Murexide"
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36 MurexideX"
 
     private val client by lazy {
         NetworkClient.okHttpClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
 
-    fun fetchText(rawUrl: String, maxBytes: Int): Result<FetchedRemoteText> {
+    fun fetchText(
+        rawUrl: String,
+        maxBytes: Int,
+        acceptHeader: String = "text/plain, text/javascript, application/javascript, application/json, */*;q=0.8"
+    ): Result<FetchedRemoteText> {
         var currentUrl = rawUrl.trim().toHttpUrlOrNull()
             ?: return Result.failure(IllegalArgumentException("请输入有效的 http:// 或 https:// 地址"))
 
@@ -526,7 +634,7 @@ internal object BrowserNetworkFetcher {
             val request = Request.Builder()
                 .url(currentUrl)
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "text/plain, text/javascript, application/javascript, */*;q=0.8")
+                .header("Accept", acceptHeader)
                 .build()
 
             try {
@@ -605,13 +713,11 @@ internal object BrowserNetworkFetcher {
         if (addr is Inet4Address && bytes.size == 4) {
             val b0 = bytes[0].toInt() and 0xFF
             val b1 = bytes[1].toInt() and 0xFF
-            // 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4
             if (b0 == 0 || b0 >= 240) return true
             if (b0 == 100 && b1 in 64..127) return true
             if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
         } else if (addr is Inet6Address && bytes.size == 16) {
             val b0 = bytes[0].toInt() and 0xFF
-            // Unique local fc00::/7
             if ((b0 and 0xFE) == 0xFC) return true
         }
         return false

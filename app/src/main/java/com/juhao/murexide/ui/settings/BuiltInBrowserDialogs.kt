@@ -9,13 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.juhao.murexide.browser.BrowserSettings
 import com.juhao.murexide.browser.BrowserStorage
 import com.juhao.murexide.browser.UserScriptItem
 import com.juhao.murexide.ui.icons.AppIcons
@@ -57,7 +58,7 @@ internal fun ImportAdBlockUrlDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "支持 AdGuard、Adblock Plus、EasyList 及 Hosts 格式的网络订阅链接（仅限 http/https）。",
+                    text = "支持 AdGuard、Adblock Plus、EasyList 及 Hosts 格式的网络订阅链接（最高支持 10MB 规则文件，仅限 http/https）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -136,7 +137,7 @@ internal fun CustomAdBlockRulesDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "每行一条规则，支持 ||ad.example.com^、##.ad-banner、example.com##.popup、@@||allow.com^ 与 ! 注释。",
+                    text = "每行一条规则，支持 ||ad.example.com^、##.ad-banner、example.com##.popup、@@||allow.com^ 与 ! 注释（本地导入最高支持 10MB）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -158,7 +159,7 @@ internal fun CustomAdBlockRulesDialog(
                 ) {
                     Icon(AppIcons.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("从本地规则文件导入")
+                    Text("从本地规则文件导入（≤10MB）")
                 }
             }
         },
@@ -180,11 +181,23 @@ internal fun CustomAdBlockRulesDialog(
 
 @Composable
 internal fun ImportUserScriptUrlDialog(
+    initialSourceMode: String,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (url: String) -> Unit
+    onConfirm: (url: String, sourceMode: String) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
+    var selectedMode by remember(initialSourceMode) {
+        mutableStateOf(
+            if (initialSourceMode == BrowserSettings.SCRIPT_SOURCE_OFFICIAL) {
+                BrowserSettings.SCRIPT_SOURCE_OFFICIAL
+            } else {
+                initialSourceMode
+            }
+        )
+    }
+
+    val isMirrorSelected = selectedMode != BrowserSettings.SCRIPT_SOURCE_OFFICIAL
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -192,10 +205,32 @@ internal fun ImportUserScriptUrlDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "输入 .user.js 直链（如 GreasyFork、GitHub Raw 链接），将自动解析 ==UserScript== 元数据与匹配规则。",
+                    text = "输入 .user.js 直链（如 GreasyFork、ScriptCat、GitHub Raw 链接），支持选择官方源直连或镜像源加速拉取。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !isMirrorSelected,
+                        onClick = { selectedMode = BrowserSettings.SCRIPT_SOURCE_OFFICIAL },
+                        label = { Text("官方源直连") },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("userscript_import_source_official")
+                    )
+                    FilterChip(
+                        selected = isMirrorSelected,
+                        onClick = {
+                            selectedMode = if (initialSourceMode != BrowserSettings.SCRIPT_SOURCE_OFFICIAL) {
+                                initialSourceMode
+                            } else {
+                                BrowserSettings.SCRIPT_SOURCE_MIRROR_GHFAST
+                            }
+                        },
+                        label = { Text("镜像源加速") },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("userscript_import_source_mirror")
+                    )
+                }
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
@@ -211,7 +246,7 @@ internal fun ImportUserScriptUrlDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(url.trim()) },
+                onClick = { onConfirm(url.trim(), selectedMode) },
                 enabled = !isBusy && url.isNotBlank(),
                 modifier = Modifier.testTag("userscript_import_confirm_button")
             ) {
@@ -224,6 +259,60 @@ internal fun ImportUserScriptUrlDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isBusy) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@Composable
+internal fun CustomScriptMirrorDialog(
+    currentPrefix: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var prefix by remember(currentPrefix) {
+        mutableStateOf(currentPrefix.ifBlank { BrowserSettings.DEFAULT_SCRIPT_MIRROR_GHFAST })
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义远程脚本镜像源") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "请输入 https:// 开头的镜像加速前缀（例如 https://ghfast.top/），拉取 GitHub / GreasyFork 脚本失败时会自动回退至官方源。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = prefix,
+                    onValueChange = { prefix = it },
+                    label = { Text("镜像前缀 URL") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("browser_custom_script_mirror_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = prefix.trim()
+                    if (!trimmed.startsWith("https://")) {
+                        Toast.makeText(context, "请输入有效的 https:// 镜像地址", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
+                    onSave(trimmed)
+                },
+                modifier = Modifier.testTag("browser_custom_script_mirror_save_button")
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
                 Text("取消")
             }
         }

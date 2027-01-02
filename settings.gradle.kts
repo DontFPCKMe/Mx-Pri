@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Murexide"
+rootProject.name = "MurexideX"
 include(":app")

@@ -1558,6 +1558,8 @@ class ChatViewModel(
                     context = appContext,
                     audioFile = file,
                     audioSeconds = seconds,
+                    targetChatId = chatId,
+                    targetChatType = chatType,
                     onPartialText = { partial ->
                         _uiState.update { current ->
                             if (current.voiceRecordingPhase == VoiceRecordingPhase.TRANSCRIBING) {

@@ -2,7 +2,10 @@ package com.juhao.murexide.ui.chat.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -14,7 +17,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,11 +55,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.juhao.murexide.data.VoiceRecordingPhase
@@ -61,6 +72,8 @@ import com.juhao.murexide.ui.icons.AppIcons
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 
 private const val RECORDED_PREVIEW_PLAYBACK_ID = "__recorded_voice_preview__"
 
@@ -105,56 +118,187 @@ fun VoiceRecordingBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.84f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
             .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
             .testTag("voice_recording_bar"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AnimatedVisibility(
             visible = showPreviewCard,
-            enter = fadeIn(tween(160)) + expandVertically(tween(200)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+            enter = expandVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                expandFrom = Alignment.Bottom
+            ) + scaleIn(
+                initialScale = 0.94f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) + fadeIn(tween(200)),
+            exit = shrinkVertically(
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Bottom
+            ) + scaleOut(
+                targetScale = 0.95f,
+                transformOrigin = TransformOrigin(0.5f, 1f),
+                animationSpec = tween(150)
+            ) + fadeOut(tween(140))
         ) {
-            when (phase) {
-                VoiceRecordingPhase.TRANSCRIBING -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_recording_transcribing_card")
-                    ) {
-                        Column(
+            AnimatedContent(
+                targetState = phase,
+                transitionSpec = {
+                    (fadeIn(tween(220)) +
+                        slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            initialOffsetY = { it / 5 }
+                        ) +
+                        scaleIn(initialScale = 0.97f, animationSpec = tween(220)))
+                        .togetherWith(
+                            fadeOut(tween(140)) +
+                                slideOutVertically(
+                                    animationSpec = tween(150),
+                                    targetOffsetY = { -it / 6 }
+                                )
+                        )
+                        .using(SizeTransform(clip = false))
+                },
+                label = "voice_preview_card_state"
+            ) { cardPhase ->
+                when (cardPhase) {
+                    VoiceRecordingPhase.TRANSCRIBING -> {
+                        val pulseTransition = rememberInfiniteTransition(label = "stt_card_pulse")
+                        val borderAlpha by pulseTransition.animateFloat(
+                            initialValue = 0.24f,
+                            targetValue = 0.72f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(950, easing = FastOutSlowInEasing),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "stt_card_border_alpha"
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = borderAlpha)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .animateContentSize(
+                                    spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                                )
+                                .testTag("voice_recording_transcribing_card")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                TranscriptionShimmerStrip(
+                                    primaryColor = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                                 )
-                                Text(
-                                    text = "正在通过${channelLabel}转文字…",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        VoiceEqualizerBars(
+                                            active = true,
+                                            barCount = 5,
+                                            maxBarHeight = 16.dp,
+                                            barColor = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (transcriptionText.isNotBlank()) {
+                                                "${channelLabel}实时转写中…"
+                                            } else {
+                                                "正在通过${channelLabel}识别语音…"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    AnimatedVisibility(
+                                        visible = transcriptionText.isNotBlank(),
+                                        enter = expandVertically(spring(dampingRatio = 0.85f)) + fadeIn(tween(180)),
+                                        exit = fadeOut(tween(100))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 96.dp)
+                                                .verticalScroll(scrollState)
+                                        ) {
+                                            Text(
+                                                text = transcriptionText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            if (transcriptionText.isNotBlank()) {
+                        }
+                    }
+
+                    VoiceRecordingPhase.TRANSCRIBED -> {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_recording_transcribed_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "识别完成 · 可直接发送或填入编辑",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(max = 96.dp)
+                                        .heightIn(min = 32.dp, max = 108.dp)
                                         .verticalScroll(scrollState)
                                 ) {
                                     Text(
@@ -166,84 +310,75 @@ fun VoiceRecordingBar(
                             }
                         }
                     }
-                }
 
-                VoiceRecordingPhase.TRANSCRIBED -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_recording_transcribed_card")
-                    ) {
-                        Box(
+                    VoiceRecordingPhase.ERROR -> {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 40.dp, max = 108.dp)
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                .testTag("voice_recording_error_card")
                         ) {
-                            Text(
-                                text = transcriptionText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-
-                VoiceRecordingPhase.ERROR -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_recording_error_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = transcriptionError?.takeIf { it.isNotBlank() } ?: "语音转文字失败",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(vertical = 6.dp),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            TextButton(
-                                onClick = onTranscribeRecorded,
-                                modifier = Modifier.testTag("voice_recording_retry_transcribe_button")
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("重试")
+                                Icon(
+                                    imageVector = AppIcons.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = transcriptionError?.takeIf { it.isNotBlank() } ?: "语音转文字失败",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 6.dp),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                TextButton(
+                                    onClick = onTranscribeRecorded,
+                                    modifier = Modifier.testTag("voice_recording_retry_transcribe_button")
+                                ) {
+                                    Text("重试")
+                                }
                             }
                         }
                     }
-                }
 
-                else -> Unit
+                    else -> Unit
+                }
             }
         }
 
         AnimatedContent(
             targetState = phase,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                (fadeIn(tween(200)) +
+                    slideInVertically(
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        initialOffsetY = { if (forward) it / 4 else -it / 4 }
+                    ) +
+                    scaleIn(initialScale = 0.96f, animationSpec = tween(200)))
+                    .togetherWith(
+                        fadeOut(tween(130)) +
+                            slideOutVertically(
+                                animationSpec = tween(140),
+                                targetOffsetY = { if (forward) -it / 5 else it / 5 }
+                            )
+                    )
+                    .using(SizeTransform(clip = false))
+            },
             label = "voice_recording_controls_phase"
         ) { currentPhase ->
             when (currentPhase) {
@@ -288,10 +423,12 @@ fun VoiceRecordingBar(
                             .padding(start = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MiniLiveWaveform(
+                        VoiceEqualizerBars(
                             active = true,
-                            rmsDb = 6f,
-                            modifier = Modifier.padding(end = 8.dp)
+                            barCount = 5,
+                            maxBarHeight = 22.dp,
+                            barColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 10.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -345,16 +482,24 @@ fun VoiceRecordingBar(
                             .padding(start = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = AppIcons.GraphicEq,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = AppIcons.GraphicEq,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "识别完成",
+                                text = "转文字完成",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -437,15 +582,24 @@ private fun RecordingControlsRow(
     onCancel: () -> Unit,
     onSend: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_recording_dot")
-    val dotAlpha by infiniteTransition.animateFloat(
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_recording_pulse")
+    val haloScale by infiniteTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 0.2f,
+        targetValue = 2.15f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 600),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "voice_recording_dot_alpha"
+        label = "voice_recording_halo_scale"
+    )
+    val haloAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "voice_recording_halo_alpha"
     )
 
     Row(
@@ -456,12 +610,33 @@ private fun RecordingControlsRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier
-                .size(10.dp)
-                .graphicsLayer { this.alpha = dotAlpha }
-                .background(MaterialTheme.colorScheme.error, CircleShape)
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .graphicsLayer {
+                        scaleX = haloScale
+                        scaleY = haloScale
+                        alpha = haloAlpha
+                    }
+                    .background(MaterialTheme.colorScheme.error, CircleShape)
+            )
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .background(MaterialTheme.colorScheme.error, CircleShape)
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        VoiceEqualizerBars(
+            active = true,
+            barCount = 4,
+            maxBarHeight = 18.dp,
+            barColor = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+            modifier = Modifier.padding(end = 8.dp)
         )
-        Spacer(modifier = Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "正在录音",
@@ -585,18 +760,36 @@ private fun RecordedReviewControlsRow(
             enabled = canPreview,
             modifier = Modifier.testTag("voice_recorded_preview_play_button")
         ) {
-            Icon(
-                imageVector = if (isPreviewPlaying) AppIcons.Pause else AppIcons.PlayArrow,
-                contentDescription = if (isPreviewPlaying) "暂停试听" else "试听录音",
-                modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.primary
+            AnimatedContent(
+                targetState = isPreviewPlaying,
+                transitionSpec = {
+                    (scaleIn(initialScale = 0.72f, animationSpec = spring(dampingRatio = 0.72f)) + fadeIn(tween(140)))
+                        .togetherWith(scaleOut(targetScale = 0.72f, animationSpec = tween(100)) + fadeOut(tween(100)))
+                },
+                label = "recorded_preview_play_icon"
+            ) { playing ->
+                Icon(
+                    imageVector = if (playing) AppIcons.Pause else AppIcons.PlayArrow,
+                    contentDescription = if (playing) "暂停试听" else "试听录音",
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        if (isPreviewPlaying) {
+            VoiceEqualizerBars(
+                active = true,
+                barCount = 4,
+                maxBarHeight = 16.dp,
+                barColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(end = 6.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "录音已结束",
+                text = if (isPreviewPlaying) "正在试听" else "录音已结束",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isPreviewPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
             Text(
@@ -666,53 +859,89 @@ private fun RecordedReviewControlsRow(
 }
 
 @Composable
-private fun MiniLiveWaveform(
+internal fun VoiceEqualizerBars(
     active: Boolean,
-    rmsDb: Float,
+    barCount: Int = 5,
+    maxBarHeight: Dp = 18.dp,
+    barWidth: Dp = 3.dp,
+    barColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    val factors = remember { listOf(0.55f, 1.0f, 0.72f, 0.9f) }
-    val normalized = (rmsDb / 10f).coerceIn(0.18f, 1f)
+    val infinite = rememberInfiniteTransition(label = "voice_eq_phase")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 960, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "voice_eq_angle"
+    )
     Row(
-        modifier = modifier.height(22.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier.height(maxBarHeight),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        factors.forEachIndexed { idx, factor ->
-            val infinite = rememberInfiniteTransition(label = "mini_wave_$idx")
-            val idleWave by infinite.animateFloat(
-                initialValue = 0.28f,
-                targetValue = 0.72f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 380 + idx * 70, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "mini_wave_idle_$idx"
-            )
-            val target = if (!active) 0.22f else maxOf(normalized * factor, idleWave * 0.7f).coerceIn(0.22f, 1f)
-            val animated by animateFloatAsState(
-                targetValue = target,
+        for (idx in 0 until barCount) {
+            val weight = 1f - (kotlin.math.abs(idx - (barCount - 1) / 2f) / (barCount.toFloat() * 0.7f)).coerceIn(0f, 0.45f)
+            val wave = if (active) {
+                val primaryWave = (sin(phase + idx * 0.95f) + 1f) * 0.5f
+                val secondaryWave = (sin(phase * 1.7f - idx * 0.6f) + 1f) * 0.5f
+                (0.24f + (primaryWave * 0.62f + secondaryWave * 0.38f) * 0.76f * weight).coerceIn(0.22f, 1f)
+            } else {
+                0.22f
+            }
+            val animatedFraction by animateFloatAsState(
+                targetValue = wave,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    stiffness = Spring.StiffnessHigh
                 ),
-                label = "mini_wave_h_$idx"
+                label = "eq_bar_$idx"
             )
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height((20.dp * animated).coerceAtLeast(4.dp))
+                    .width(barWidth)
+                    .height((maxBarHeight * animatedFraction).coerceAtLeast(3.5.dp))
                     .clip(CircleShape)
-                    .background(
-                        if (active) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
-                    )
+                    .background(barColor.copy(alpha = if (active) 0.7f + 0.3f * animatedFraction else 0.35f))
             )
         }
     }
+}
+
+@Composable
+internal fun TranscriptionShimmerStrip(
+    primaryColor: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val infinite = rememberInfiniteTransition(label = "stt_shimmer")
+    val shift by infinite.animateFloat(
+        initialValue = -0.4f,
+        targetValue = 1.4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "stt_shimmer_shift"
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .background(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        (shift - 0.32f).coerceIn(0f, 1f) to trackColor,
+                        shift.coerceIn(0f, 1f) to primaryColor,
+                        (shift + 0.32f).coerceIn(0f, 1f) to trackColor
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(900f, 0f)
+                )
+            )
+    )
 }
 
 private fun formatVoiceDuration(totalSeconds: Int): String {

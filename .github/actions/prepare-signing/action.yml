@@ -1,0 +1,94 @@
+name: 'Prepare Signing Keystore'
+description: 'Prepares a consistent keystore.jks from release secrets, repo debug.keystore.base64, or a persistent GitHub Actions cached keystore.'
+
+inputs:
+  keystore-base64:
+    description: 'Base64-encoded release keystore'
+    required: false
+    default: ''
+  keystore-password:
+    description: 'Release keystore password'
+    required: false
+    default: ''
+  key-alias:
+    description: 'Release signing key alias'
+    required: false
+    default: ''
+
+outputs:
+  use-fallback:
+    description: 'Whether fallback signing credentials are used'
+    value: ${{ steps.prepare.outputs.use_fallback }}
+  store-path:
+    description: 'Absolute path to keystore.jks'
+    value: ${{ steps.prepare.outputs.store_path }}
+  signing-source:
+    description: 'Where the signing keystore came from'
+    value: ${{ steps.prepare.outputs.signing_source }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Restore cached fallback keystore
+      id: cache-keystore
+      if: ${{ inputs.keystore-base64 == '' }}
+      uses: actions/cache@v4
+      with:
+        path: .ci-signing/murexidex-ci.jks
+        key: murexidex-signing-keystore-v1
+
+    - name: Decode or reuse persistent keystore
+      id: prepare
+      shell: bash
+      env:
+        KEYSTORE_B64: ${{ inputs.keystore-base64 }}
+        KS_PASSWORD: ${{ inputs.keystore-password }}
+        KS_ALIAS: ${{ inputs.key-alias }}
+      run: |
+        STORE_FILE="$(pwd)/keystore.jks"
+        CACHED_STORE="$(pwd)/.ci-signing/murexidex-ci.jks"
+        if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KS_ALIAS" ]; then
+          printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > "$STORE_FILE"
+          echo "use_fallback=false" >> "$GITHUB_OUTPUT"
+          echo "signing_source=secrets" >> "$GITHUB_OUTPUT"
+        elif [ -f debug.keystore.base64 ]; then
+          echo "Release signing secrets not configured; using repository debug.keystore.base64 for consistent signing."
+          tr -d ' \n\r\t' < debug.keystore.base64 | base64 -d > "$STORE_FILE"
+          echo "use_fallback=true" >> "$GITHUB_OUTPUT"
+          echo "signing_source=repo_debug_keystore" >> "$GITHUB_OUTPUT"
+        elif [ -f "$CACHED_STORE" ]; then
+          echo "Reusing cached persistent CI signing keystore for consistent signature."
+          cp "$CACHED_STORE" "$STORE_FILE"
+          echo "use_fallback=true" >> "$GITHUB_OUTPUT"
+          echo "signing_source=cached_ci_keystore" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::KEYSTORE_BASE64 secret not configured; generating and caching a persistent CI signing keystore. Configure KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS in Repository Secrets for permanent signing across cache expirations."
+          mkdir -p "$(dirname "$CACHED_STORE")"
+          keytool -genkeypair -noprompt \
+            -keystore "$CACHED_STORE" \
+            -storetype PKCS12 \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=MurexideX CI,O=MurexideX,C=CN"
+          cp "$CACHED_STORE" "$STORE_FILE"
+          echo "use_fallback=true" >> "$GITHUB_OUTPUT"
+          echo "signing_source=generated_and_cached" >> "$GITHUB_OUTPUT"
+        fi
+        chmod 600 "$STORE_FILE"
+        echo "store_path=$STORE_FILE" >> "$GITHUB_OUTPUT"
+
+        STORE_PASS="android"
+        if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KS_ALIAS" ]; then
+          STORE_PASS="$KS_PASSWORD"
+        fi
+        CERT_SHA256=$(keytool -list -v -keystore "$STORE_FILE" -storepass "$STORE_PASS" 2>/dev/null | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//' || true)
+        if [ -n "$CERT_SHA256" ]; then
+          {
+            echo "### 签名信息"
+            echo "- **签名指纹 (SHA-256)**: \`${CERT_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

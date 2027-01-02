@@ -9,7 +9,15 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -830,48 +839,23 @@ private fun CodeBlockComponent(
             if (lineCount <= 80) base.animateContentSize() else base
         }
 
+    var showHeaderMenu by remember { mutableStateOf(false) }
+    val hasMoreMenuActions = code.isNotEmpty() || (collapsibleEnabled && lineCount > 1) || (showDownloadButton && code.isNotEmpty())
+
     Column(modifier = containerModifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(start = 14.dp, end = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                .padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = languageLabel,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-            )
-            Text(
-                text = if (manuallyCollapsed) "已折叠 ($lineCount 行)" else "$lineCount 行",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier.padding(end = 2.dp)
-            )
-
-            if (code.isNotEmpty()) {
-                IconButton(
-                    onClick = { showFullScreenPreview = true }
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Fullscreen,
-                        contentDescription = "全屏预览代码",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (collapsibleEnabled && lineCount > 1) {
-                IconButton(
-                    onClick = {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = collapsibleEnabled && lineCount > 1) {
                         if (manuallyCollapsed) {
                             manuallyCollapsed = false
                             expandedFromLimit = true
@@ -881,78 +865,161 @@ private fun CodeBlockComponent(
                             manuallyCollapsed = true
                         }
                     }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("code_block_header_info"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
                 ) {
+                    Text(
+                        text = languageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Text(
+                    text = if (manuallyCollapsed) "已折叠 · $lineCount 行" else "$lineCount 行",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("code", code))
+                    copied = true
+                    Toast.makeText(context, "已复制代码", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.testTag("code_block_copy_button")
+            ) {
+                AnimatedContent(
+                    targetState = copied,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 0.72f, animationSpec = spring(dampingRatio = 0.72f)) + fadeIn(tween(140)))
+                            .togetherWith(scaleOut(targetScale = 0.72f, animationSpec = tween(100)) + fadeOut(tween(100)))
+                    },
+                    label = "code_copy_icon_anim"
+                ) { isCopied ->
                     Icon(
-                        imageVector = if (manuallyCollapsed || isPartiallyCollapsed) {
-                            AppIcons.ExpandMore
-                        } else {
-                            AppIcons.ExpandLess
-                        },
-                        contentDescription = if (manuallyCollapsed || isPartiallyCollapsed) "展开代码块" else "折叠代码块",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        imageVector = if (isCopied) AppIcons.Check else AppIcons.ContentCopy,
+                        contentDescription = if (isCopied) "已复制代码" else "复制代码",
+                        tint = if (isCopied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            if (showDownloadButton && code.isNotEmpty()) {
-                IconButton(
-                    enabled = !savingDownload,
-                    onClick = {
-                        if (savingDownload) return@IconButton
-                        savingDownload = true
-                        scope.launch {
-                            val result = CodeBlockDownloadHelper.saveCodeBlock(
-                                context = context,
-                                code = code,
-                                language = codeOptions.language ?: detectedLang,
-                                title = codeOptions.title
+            if (hasMoreMenuActions) {
+                Box {
+                    IconButton(
+                        onClick = { showHeaderMenu = true },
+                        modifier = Modifier.testTag("code_block_more_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.MoreVert,
+                            contentDescription = "更多代码操作",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showHeaderMenu,
+                        onDismissRequest = { showHeaderMenu = false }
+                    ) {
+                        if (code.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("全屏预览") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.Fullscreen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    showFullScreenPreview = true
+                                }
                             )
-                            savingDownload = false
-                            result.onSuccess { savedFileName ->
-                                downloaded = true
-                                Toast.makeText(
-                                    context,
-                                    "已保存为 $savedFileName (Download/Murexide)",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }.onFailure { err ->
-                                Toast.makeText(
-                                    context,
-                                    err.message ?: "保存代码文件失败",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                        }
+                        if (collapsibleEnabled && lineCount > 1) {
+                            val willExpand = manuallyCollapsed || isPartiallyCollapsed
+                            DropdownMenuItem(
+                                text = { Text(if (willExpand) "展开代码" else "折叠代码") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (willExpand) AppIcons.ExpandMore else AppIcons.ExpandLess,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    if (manuallyCollapsed) {
+                                        manuallyCollapsed = false
+                                        expandedFromLimit = true
+                                    } else if (isPartiallyCollapsed) {
+                                        expandedFromLimit = true
+                                    } else {
+                                        manuallyCollapsed = true
+                                    }
+                                }
+                            )
+                        }
+                        if (showDownloadButton && code.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text(if (savingDownload) "保存中…" else if (downloaded) "已保存文件" else "保存为文件") },
+                                enabled = !savingDownload,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (downloaded) AppIcons.Check else AppIcons.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    if (savingDownload) return@DropdownMenuItem
+                                    savingDownload = true
+                                    scope.launch {
+                                        val result = CodeBlockDownloadHelper.saveCodeBlock(
+                                            context = context,
+                                            code = code,
+                                            language = codeOptions.language ?: detectedLang,
+                                            title = codeOptions.title
+                                        )
+                                        savingDownload = false
+                                        result.onSuccess { savedFileName ->
+                                            downloaded = true
+                                            Toast.makeText(
+                                                context,
+                                                "已保存为 $savedFileName (Download/Murexide)",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                err.message ?: "保存代码文件失败",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
-                ) {
-                    Icon(
-                        imageVector = if (downloaded) AppIcons.Check else AppIcons.Download,
-                        contentDescription = "下载代码文件",
-                        tint = if (downloaded) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(17.dp)
-                    )
                 }
-            }
-
-            TextButton(
-                onClick = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("code", code))
-                    copied = true
-                }
-            ) {
-                Icon(
-                    imageVector = if (copied) AppIcons.Check else AppIcons.ContentCopy,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -1063,34 +1130,82 @@ private fun CodeBlockComponent(
             }
 
             if (effectiveCollapsedLimit != null && codeLines.size > effectiveCollapsedLimit) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { expandedFromLimit = !expandedFromLimit }) {
-                        Icon(
-                            imageVector = if (expandedFromLimit) AppIcons.ExpandLess else AppIcons.ExpandMore,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            if (expandedFromLimit) "收起至 $effectiveCollapsedLimit 行"
-                            else "展开全部 ${codeLines.size} 行"
-                        )
+                    Surface(
+                        onClick = { expandedFromLimit = !expandedFromLimit },
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("code_block_expand_toggle_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (expandedFromLimit) AppIcons.ExpandLess else AppIcons.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (expandedFromLimit) {
+                                    "收起至 $effectiveCollapsedLimit 行"
+                                } else {
+                                    "展开全部 ${codeLines.size} 行"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                        }
                     }
                     if (!expandedFromLimit && codeLines.size > 120) {
-                        TextButton(onClick = { showFullScreenPreview = true }) {
-                            Icon(
-                                imageVector = AppIcons.Fullscreen,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("全屏浏览")
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(24.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        )
+                        Surface(
+                            onClick = { showFullScreenPreview = true },
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("code_block_footer_fullscreen_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Fullscreen,
+                                    contentDescription = "全屏浏览代码",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "全屏",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }

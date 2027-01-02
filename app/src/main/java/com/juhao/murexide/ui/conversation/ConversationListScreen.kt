@@ -182,7 +182,7 @@ fun ConversationListScreen(
 
     StyledScaffold(
         modifier = modifier,
-        title = { Text("Murexide") },
+        title = { Text("MurexideX") },
         actions = {
             AnimatedVisibility(
                 visible = showSearchInTopBar,

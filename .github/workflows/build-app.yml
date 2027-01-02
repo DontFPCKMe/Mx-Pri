@@ -1,10 +1,32 @@
-name: Build App
+name: Build and Release MurexideX
 
 on:
   push:
     branches:
       - main
+      - master
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      abi_filter:
+        description: 'Target ABI (all 或 arm64-v8a，单架构可大幅缩短原生编译时间)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - arm64-v8a
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,8 +37,8 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -24,138 +46,61 @@ jobs:
           fetch-depth: 10
           submodules: false
 
-      - name: Cache litehtml native source
-        id: cache-litehtml
-        uses: actions/cache@v4
+      - name: Setup Android build environment
+        uses: ./.github/actions/setup-android-env
         with:
-          path: third_party/litehtml
-          key: litehtml-src-d4cbcba78e408bedc5f305459e37e5c2ceef0af3
+          abi-filter: ${{ inputs.abi_filter || 'all' }}
 
-      - name: Ensure litehtml native dependency
-        run: |
-          LITEHTML_REV="d4cbcba78e408bedc5f305459e37e5c2ceef0af3"
-          if [ ! -f third_party/litehtml/CMakeLists.txt ] || ! grep -q "css_w" third_party/litehtml/include/litehtml/element.h 2>/dev/null; then
-            rm -rf third_party/litehtml
-            mkdir -p third_party/litehtml
-            git -C third_party/litehtml init
-            git -C third_party/litehtml remote add origin https://github.com/litehtml/litehtml.git
-            git -C third_party/litehtml fetch --depth 1 origin "$LITEHTML_REV"
-            git -C third_party/litehtml checkout FETCH_HEAD
-            git -C third_party/litehtml submodule update --init --recursive --depth 1
-            rm -rf third_party/litehtml/.git
-          fi
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools'
-
-      - name: Cache Android NDK, CMake & SDK Platforms
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/ndk/29.0.14033849
-            ${{ env.ANDROID_HOME }}/cmake/3.31.6
-            ${{ env.ANDROID_HOME }}/platforms/android-37*
-            ${{ env.ANDROID_HOME }}/build-tools/36*
-            ${{ env.ANDROID_HOME }}/build-tools/37*
-            ${{ env.ANDROID_HOME }}/licenses
-          key: android-sdk-v2-ndk29.0.14033849-cmake3.31.6-${{ hashFiles('app/build.gradle.kts') }}
-          restore-keys: |
-            android-sdk-v2-ndk29.0.14033849-cmake3.31.6-
-
-      - name: Accept SDK licenses and install NDK & CMake
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          PACKAGES=()
-          if [ ! -d "${ANDROID_HOME}/ndk/29.0.14033849" ]; then
-            PACKAGES+=("ndk;29.0.14033849")
-          fi
-          if [ ! -d "${ANDROID_HOME}/cmake/3.31.6" ]; then
-            PACKAGES+=("cmake;3.31.6")
-          fi
-          if [ ${#PACKAGES[@]} -gt 0 ]; then
-            sdkmanager "${PACKAGES[@]}"
-          fi
-
-      - name: Cache CMake native build (.cxx)
-        uses: actions/cache@v4
-        with:
-          path: app/.cxx
-          key: cxx-v1-${{ runner.os }}-d4cbcba7-${{ hashFiles('app/src/main/cpp/**', 'app/build.gradle.kts') }}
-          restore-keys: |
-            cxx-v1-${{ runner.os }}-d4cbcba7-
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          validate-wrappers: false
-
-      - name: Prepare Signing Keystore
+      - name: Prepare signing keystore
         id: signing
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASSWORD" ] && [ -n "$KS_ALIAS" ]; then
-            printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | base64 -d > keystore.jks
-            echo "use_fallback=false" >> "$GITHUB_OUTPUT"
-          elif [ -f debug.keystore.base64 ]; then
-            echo "Release signing secrets not configured; falling back to debug.keystore.base64"
-            tr -d ' \n\r\t' < debug.keystore.base64 | base64 -d > keystore.jks
-            echo "use_fallback=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::KEYSTORE_BASE64 secret not configured; generating a temporary CI signing keystore."
-            keytool -genkeypair -noprompt \
-              -keystore keystore.jks \
-              -storetype PKCS12 \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Murexide CI,O=Murexide,C=US"
-            echo "use_fallback=true" >> "$GITHUB_OUTPUT"
-          fi
+        uses: ./.github/actions/prepare-signing
+        with:
+          keystore-base64: ${{ secrets.KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.KEY_ALIAS }}
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Get version and commit hash
+      - name: Resolve version and metadata
         id: version
+        shell: bash
         run: |
           BASE_VERSION=$(grep -E '(baseVersionName|versionName)\s*=\s*"' app/build.gradle.kts | head -1 | sed 's/.*"\([^"]*\)".*/\1/')
-          if [ -z "$BASE_VERSION" ]; then
-            BASE_VERSION="1.0.3"
-          fi
+          BASE_VERSION="${BASE_VERSION:-1.0.3}"
           COMMIT_HASH=$(git rev-parse --short HEAD)
-          echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit_hash=$COMMIT_HASH" >> "$GITHUB_OUTPUT"
           FINAL_VERSION="${BASE_VERSION}.${COMMIT_HASH}"
-          RELEASE_NAME="Murexide CI ${FINAL_VERSION}"
-          echo "final_version=$FINAL_VERSION" >> "$GITHUB_OUTPUT"
-          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          TAG_NAME="v${FINAL_VERSION}"
+          RELEASE_NAME="MurexideX ${FINAL_VERSION}"
+          BUILD_DATE=$(date +'%Y-%m-%d %H:%M:%S')
+
+          {
+            echo "base_version=${BASE_VERSION}"
+            echo "commit_hash=${COMMIT_HASH}"
+            echo "final_version=${FINAL_VERSION}"
+            echo "tag_name=${TAG_NAME}"
+            echo "release_name=${RELEASE_NAME}"
+            echo "build_date=${BUILD_DATE}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "commits<<__COMMITS_EOF__"
+            git log -5 --format='- %s (%an)' --no-merges
+            echo "__COMMITS_EOF__"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and Sign APK
         id: build
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: "4"
-          USE_FALLBACK: ${{ steps.signing.outputs.use_fallback }}
+          USE_FALLBACK: ${{ steps.signing.outputs.use-fallback }}
+          STORE_PATH: ${{ steps.signing.outputs.store-path }}
           KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.KEY_ALIAS }}
           KS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           FINAL_VERSION: ${{ steps.version.outputs.final_version }}
+          ABI_FILTER: ${{ inputs.abi_filter || 'all' }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           set -o pipefail
+          CPUS=$(nproc)
+          export CMAKE_BUILD_PARALLEL_LEVEL="$CPUS"
 
           if [ "$USE_FALLBACK" = "true" ]; then
             STORE_PASS="android"
@@ -167,195 +112,131 @@ jobs:
             KEY_PASS="${KS_KEY_PASSWORD:-$KS_PASSWORD}"
           fi
 
+          EXTRA_ARGS=()
+          if [ "$ABI_FILTER" != "all" ]; then
+            EXTRA_ARGS+=("-PtargetAbis=${ABI_FILTER}")
+          fi
+
           ./gradlew assembleRelease \
             --build-cache \
+            --configuration-cache \
             --parallel \
+            --max-workers="$CPUS" \
             -Dorg.gradle.jvmargs="-Xmx6144m -Xms2048m -XX:+UseG1GC -XX:MaxMetaspaceSize=1024m -XX:ReservedCodeCacheSize=384m -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvmargs="-Xmx3072m -XX:+UseParallelGC" \
             -PcustomVersion="${FINAL_VERSION}" \
-            -Pandroid.injected.signing.store.file="$(pwd)/keystore.jks" \
+            -PupdateRepo="${REPO_SLUG}" \
+            -Pandroid.injected.signing.store.file="${STORE_PATH}" \
             -Pandroid.injected.signing.store.password="${STORE_PASS}" \
             -Pandroid.injected.signing.key.alias="${KEY_ALIAS_VAL}" \
             -Pandroid.injected.signing.key.password="${KEY_PASS}" \
+            "${EXTRA_ARGS[@]}" \
             2>&1 | tee build-output.log
 
-      - name: Upload Signed APK
-        uses: actions/upload-artifact@v5
-        with:
-          name: app-release-signed
-          path: app/build/outputs/apk/release/*.apk
+          ccache --show-stats || true
 
-      - name: Get current date
-        id: date
-        run: echo "date=$(date +'%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
+          RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "No release APK found!"
+            exit 1
+          fi
+          mkdir -p dist
+          OUT_APK="dist/MurexideX-${FINAL_VERSION}.apk"
+          cp "$RAW_APK" "$OUT_APK"
+          APK_SIZE_MB=$(awk -v s="$(stat -c%s "$OUT_APK")" 'BEGIN { printf "%.2f", s/1048576 }')
+          APK_SHA256=$(sha256sum "$OUT_APK" | awk '{print $1}')
 
-      - name: Get commit list
-        id: commits
-        run: |
           {
-            echo 'list<<EOF'
-            git log -5 --format='- %s (%an)' --no-merges
-            echo EOF
+            echo "apk_path=${OUT_APK}"
+            echo "apk_size_mb=${APK_SIZE_MB}"
+            echo "apk_sha256=${APK_SHA256}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Create or Update Prerelease
+          {
+            echo "### MurexideX 构建产物"
+            echo "- **版本**: \`${FINAL_VERSION}\`"
+            echo "- **包名**: \`juhao.tr.murexidex\`"
+            echo "- **更新仓库**: \`${REPO_SLUG}\`"
+            echo "- **ABI**: \`${ABI_FILTER}\`"
+            echo "- **文件**: \`$(basename "$OUT_APK")\` (${APK_SIZE_MB} MB)"
+            echo "- **SHA-256**: \`${APK_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Signed APK Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: MurexideX-${{ steps.version.outputs.final_version }}
+          path: ${{ steps.build.outputs.apk_path }}
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/*.apk
+          files: ${{ steps.build.outputs.apk_path }}
           name: ${{ steps.version.outputs.release_name }}
-          tag_name: ci-latest
-          body: |
-            ### 🎉 快照版发布！
-            - **版本**: ${{ steps.version.outputs.final_version }}
-            - **名称**: ${{ steps.version.outputs.release_name }}
-            - **基础版本**: ${{ steps.version.outputs.base_version }}
-            - **Commit**: ${{ steps.version.outputs.commit_hash }}
-            - **触发者**: ${{ github.actor }}
-            - **构建时间**: ${{ steps.date.outputs.date }}
-            
-            ### 最近提交
-            ${{ steps.commits.outputs.list }}
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          make_latest: true
           draft: false
-          prerelease: true
+          prerelease: false
+          body: |
+            ### 🎉 MurexideX 自动构建发布
+            - **版本**: `${{ steps.version.outputs.final_version }}`
+            - **包名**: `juhao.tr.murexidex`
+            - **Commit**: `${{ steps.version.outputs.commit_hash }}`
+            - **大小**: `${{ steps.build.outputs.apk_size_mb }} MB`
+            - **SHA-256**: `${{ steps.build.outputs.apk_sha256 }}`
+            - **构建时间**: `${{ steps.version.outputs.build_date }}`
+
+            ### 最近提交
+            ${{ steps.version.outputs.commits }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare build message
+      - name: Prepare build success message
+        if: github.event_name != 'pull_request'
+        env:
+          FINAL_VERSION: ${{ steps.version.outputs.final_version }}
+          RELEASE_NAME: ${{ steps.version.outputs.release_name }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          BUILD_DATE: ${{ steps.version.outputs.build_date }}
+          COMMITS_LIST: ${{ steps.version.outputs.commits }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
         run: |
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/ci-latest"
-          cat > build-body.md <<EOF
-          ### 快照版本构建完成
-          
-          **版本**: ${{ steps.version.outputs.final_version }}
-          **名称**: ${{ steps.version.outputs.release_name }}
-          **触发者**: ${{ github.actor }}
-          **构建时间**: ${{ steps.date.outputs.date }}
-          
-          ### 最近提交
-          ${{ steps.commits.outputs.list }}
-          
-          ### 下载
-          [点击下载 APK](${RELEASE_URL})
-          EOF
+          RELEASE_URL="https://github.com/${REPO}/releases/tag/${TAG_NAME}"
+          {
+            printf '### MurexideX 新版本已发布\n\n'
+            printf '**版本**: %s\n' "$FINAL_VERSION"
+            printf '**名称**: %s\n' "$RELEASE_NAME"
+            printf '**触发者**: %s\n' "$ACTOR"
+            printf '**构建时间**: %s\n\n' "$BUILD_DATE"
+            printf '### 最近提交\n%s\n\n' "$COMMITS_LIST"
+            printf '### 下载\n[点击下载 APK](%s)\n' "$RELEASE_URL"
+          } > build-body.md
 
       - name: Notify bot about build
+        if: github.event_name != 'pull_request'
         continue-on-error: true
+        uses: ./.github/actions/notify-yhchat-bot
+        with:
+          bot-send-token: ${{ vars.YHCHAT_BOT_SEND_TOKEN || secrets.YHCHAT_BOT_SEND_TOKEN }}
+          bot-recv-id: ${{ vars.YHCHAT_BOT_RECV_ID || secrets.YHCHAT_BOT_RECV_ID }}
+          bot-recv-type: ${{ vars.YHCHAT_BOT_RECV_TYPE || secrets.YHCHAT_BOT_RECV_TYPE }}
+          message-file: build-body.md
+          apk-path: ${{ steps.build.outputs.apk_path }}
+
+      - name: Prepare build failure message
+        if: failure() && github.event_name != 'pull_request'
         env:
-          BOT_SEND_TOKEN_VAR: ${{ vars.YHCHAT_BOT_SEND_TOKEN }}
-          BOT_SEND_TOKEN_SECRET: ${{ secrets.YHCHAT_BOT_SEND_TOKEN }}
-          BOT_RECV_ID_VAR: ${{ vars.YHCHAT_BOT_RECV_ID }}
-          BOT_RECV_ID_SECRET: ${{ secrets.YHCHAT_BOT_RECV_ID }}
-          BOT_RECV_TYPE_VAR: ${{ vars.YHCHAT_BOT_RECV_TYPE }}
-          BOT_RECV_TYPE_SECRET: ${{ secrets.YHCHAT_BOT_RECV_TYPE }}
+          FINAL_VERSION: ${{ steps.version.outputs.final_version }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          BOT_SEND_TOKEN="${BOT_SEND_TOKEN_VAR:-$BOT_SEND_TOKEN_SECRET}"
-          BOT_RECV_ID="${BOT_RECV_ID_VAR:-$BOT_RECV_ID_SECRET}"
-          BOT_RECV_TYPE="${BOT_RECV_TYPE_VAR:-$BOT_RECV_TYPE_SECRET}"
-
-          if [ -z "$BOT_SEND_TOKEN" ] || [ -z "$BOT_RECV_ID" ] || [ -z "$BOT_RECV_TYPE" ]; then
-            echo "Skip bot notify"
-            exit 0
-          fi
-
-          send_markdown() {
-            local text="$1"
-            local payload
-            payload=$(jq -n \
-              --arg recvId "$BOT_RECV_ID" \
-              --arg recvType "$BOT_RECV_TYPE" \
-              --arg text "$text" \
-              '{
-                recvId: $recvId,
-                recvType: $recvType,
-                contentType: "markdown",
-                content: {
-                  text: $text
-                }
-              }')
-
-            curl --fail-with-body \
-              -X POST "https://chat-go.jwzhd.com/open-apis/v1/bot/send?token=${BOT_SEND_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -d "$payload"
-          }
-
-          send_file() {
-            local file_path="$1"
-            local file_name
-            local upload_response
-            local file_key
-            local payload
-
-            file_name=$(basename "$file_path")
-            upload_response=$(curl --fail-with-body -sS \
-              -X POST "https://chat-go.jwzhd.com/open-apis/v1/file/upload?token=${BOT_SEND_TOKEN}" \
-              -F "file=@${file_path};filename=${file_name}") || return 1
-
-            file_key=$(printf '%s' "$upload_response" | jq -r '.data.fileKey // empty')
-            if [ -z "$file_key" ]; then
-              echo "Upload did not return fileKey for ${file_name}"
-              return 1
-            fi
-
-            payload=$(jq -n \
-              --arg recvId "$BOT_RECV_ID" \
-              --arg recvType "$BOT_RECV_TYPE" \
-              --arg fileKey "$file_key" \
-              '{
-                recvId: $recvId,
-                recvType: $recvType,
-                contentType: "file",
-                content: {
-                  fileKey: $fileKey
-                }
-              }')
-
-            curl --fail-with-body \
-              -X POST "https://chat-go.jwzhd.com/open-apis/v1/bot/send?token=${BOT_SEND_TOKEN}" \
-              -H "Content-Type: application/json" \
-              -d "$payload"
-          }
-
-          BUILD_MESSAGE="$(cat build-body.md)"
-
-          if ! send_markdown "$BUILD_MESSAGE"; then
-            echo "Markdown bot notification failed"
-            exit 0
-          fi
-
-          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-
-          if [ -n "$APK_PATH" ]; then
-            APK_SIZE=$(stat -c%s "$APK_PATH")
-
-            if [ "$APK_SIZE" -lt 20971520 ]; then
-              if ! send_file "$APK_PATH"; then
-                echo "Bot file send failed"
-              fi
-            else
-              echo "APK size $(($APK_SIZE / 1048576))MB >= 20MB, sent link only"
-            fi
-          fi
-
-      - name: Notify bot about failure
-        if: failure()
-        continue-on-error: true
-        env:
-          BOT_SEND_TOKEN_VAR: ${{ vars.YHCHAT_BOT_SEND_TOKEN }}
-          BOT_SEND_TOKEN_SECRET: ${{ secrets.YHCHAT_BOT_SEND_TOKEN }}
-          BOT_RECV_ID_VAR: ${{ vars.YHCHAT_BOT_RECV_ID }}
-          BOT_RECV_ID_SECRET: ${{ secrets.YHCHAT_BOT_RECV_ID }}
-          BOT_RECV_TYPE_VAR: ${{ vars.YHCHAT_BOT_RECV_TYPE }}
-          BOT_RECV_TYPE_SECRET: ${{ secrets.YHCHAT_BOT_RECV_TYPE }}
-        run: |
-          BOT_SEND_TOKEN="${BOT_SEND_TOKEN_VAR:-$BOT_SEND_TOKEN_SECRET}"
-          BOT_RECV_ID="${BOT_RECV_ID_VAR:-$BOT_RECV_ID_SECRET}"
-          BOT_RECV_TYPE="${BOT_RECV_TYPE_VAR:-$BOT_RECV_TYPE_SECRET}"
-
-          if [ -z "$BOT_SEND_TOKEN" ] || [ -z "$BOT_RECV_ID" ] || [ -z "$BOT_RECV_TYPE" ]; then
-            echo "Skip bot notify (missing credentials)"
-            exit 0
-          fi
-
           ERROR_TEXT="构建过程中发生错误，未捕获到详细日志，请查看工作流日志。"
           if [ -f build-output.log ]; then
             EXTRACT=$(grep -iE "FAILURE: Build failed|What went wrong|> Task .* FAILED|Execution failed for task|Caused by:|^.*error:|e: .*" build-output.log | head -n 30 || true)
@@ -364,48 +245,31 @@ jobs:
             fi
             ERROR_TEXT="$EXTRACT"
           fi
-
           ERROR_TEXT=$(printf '%s' "$ERROR_TEXT" | head -c 3000)
+          VERSION_DISPLAY="${FINAL_VERSION:-(未解析到版本号)}"
 
-          VERSION_DISPLAY="${{ steps.version.outputs.final_version }}"
-          if [ -z "$VERSION_DISPLAY" ]; then
-            VERSION_DISPLAY="(未解析到版本号)"
-          fi
+          {
+            printf '### ❌ MurexideX 构建失败\n\n'
+            printf -- '- **仓库**: %s\n' "$REPO"
+            printf -- '- **分支**: %s\n' "$REF_NAME"
+            printf -- '- **Commit**: %s\n' "$SHA"
+            printf -- '- **版本**: %s\n' "$VERSION_DISPLAY"
+            printf -- '- **触发者**: %s\n' "$ACTOR"
+            printf -- '- **时间**: %s\n\n' "$(date +'%Y-%m-%d %H:%M:%S')"
+            printf '### 错误信息\n```\n%s\n```\n\n' "$ERROR_TEXT"
+            printf '### 完整日志\n[查看工作流日志](%s/%s/actions/runs/%s)\n' "$SERVER_URL" "$REPO" "$RUN_ID"
+          } > fail-body.md
 
-          FAIL_MESSAGE=$(cat <<EOF
-          ### ❌ 构建失败
+      - name: Notify bot about failure
+        if: failure() && github.event_name != 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/notify-yhchat-bot
+        with:
+          bot-send-token: ${{ vars.YHCHAT_BOT_SEND_TOKEN || secrets.YHCHAT_BOT_SEND_TOKEN }}
+          bot-recv-id: ${{ vars.YHCHAT_BOT_RECV_ID || secrets.YHCHAT_BOT_RECV_ID }}
+          bot-recv-type: ${{ vars.YHCHAT_BOT_RECV_TYPE || secrets.YHCHAT_BOT_RECV_TYPE }}
+          message-file: fail-body.md
 
-          - **仓库**: ${{ github.repository }}
-          - **分支**: ${{ github.ref_name }}
-          - **Commit**: ${{ github.sha }}
-          - **版本**: ${VERSION_DISPLAY}
-          - **触发者**: ${{ github.actor }}
-          - **时间**: $(date +'%Y-%m-%d %H:%M:%S')
-
-          ### 错误信息
-          \`\`\`
-          ${ERROR_TEXT}
-          \`\`\`
-
-          ### 完整日志
-          [查看工作流日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-          EOF
-          )
-
-          payload=$(jq -n \
-            --arg recvId "$BOT_RECV_ID" \
-            --arg recvType "$BOT_RECV_TYPE" \
-            --arg text "$FAIL_MESSAGE" \
-            '{
-              recvId: $recvId,
-              recvType: $recvType,
-              contentType: "markdown",
-              content: {
-                text: $text
-              }
-            }')
-
-          curl --fail-with-body \
-            -X POST "https://chat-go.jwzhd.com/open-apis/v1/bot/send?token=${BOT_SEND_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d "$payload" || echo "Failure notification send failed"
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f keystore.jks

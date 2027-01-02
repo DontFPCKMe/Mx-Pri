@@ -154,6 +154,8 @@ object SpeechTranscriptionRepository {
         context: Context,
         audioFile: File,
         audioSeconds: Int = 1,
+        targetChatId: String = "",
+        targetChatType: Int = 1,
         onPartialText: (String) -> Unit = {}
     ): String {
         if (!audioFile.exists() || audioFile.length() <= 0L) {
@@ -168,6 +170,8 @@ object SpeechTranscriptionRepository {
             context = appContext,
             audioFile = audioFile,
             audioSeconds = audioSeconds.coerceAtLeast(1),
+            targetChatId = targetChatId,
+            targetChatType = targetChatType,
             onPartialText = onPartialText
         )
     }
@@ -176,49 +180,52 @@ object SpeechTranscriptionRepository {
         context: Context,
         audioFile: File,
         audioSeconds: Int,
+        targetChatId: String,
+        targetChatType: Int,
         onPartialText: (String) -> Unit
     ): String {
         val accountStorage = AccountStorage.getInstance(context)
         val token = accountStorage.getCurrentToken().orEmpty()
         val currentUserId = accountStorage.getCurrentUserId().orEmpty()
 
-        var yunhuError: Throwable? = null
-        if (token.isNotBlank() && currentUserId.isNotBlank()) {
-            try {
-                return transcribeLocalAudioViaYunhuOfficial(
-                    context = context,
-                    token = token,
-                    currentUserId = currentUserId,
-                    audioFile = audioFile,
-                    audioSeconds = audioSeconds,
-                    onPartialText = onPartialText
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                yunhuError = e
-            }
-        }
-
+        // 优先尝试系统端侧/本地音频流识别（无需发送任何临时消息）
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val androidFallback = runCatching {
+            val androidLocal = runCatching {
                 transcribeLocalFileWithAndroidAudioSource(context, audioFile)
             }.getOrNull()
-            if (!androidFallback.isNullOrBlank()) {
-                return androidFallback
+            if (!androidLocal.isNullOrBlank()) {
+                return androidLocal
             }
         }
 
-        if (yunhuError != null) {
-            throw yunhuError
+        val validTargetChatId = targetChatId.trim()
+        val canUseCurrentConversation = token.isNotBlank() &&
+            validTargetChatId.isNotBlank() &&
+            validTargetChatId != currentUserId
+
+        if (canUseCurrentConversation) {
+            return transcribeLocalAudioViaYunhuOfficial(
+                context = context,
+                token = token,
+                targetChatId = validTargetChatId,
+                targetChatType = targetChatType,
+                audioFile = audioFile,
+                audioSeconds = audioSeconds,
+                onPartialText = onPartialText
+            )
         }
-        throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义语音转文字 API")
+
+        if (token.isBlank()) {
+            throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义语音转文字 API")
+        }
+        throw IllegalStateException("当前会话不支持官方通道直接转写未发送录音，请先发送语音后长按转文字，或在设置中配置自定义语音转文字 API")
     }
 
     private suspend fun transcribeLocalAudioViaYunhuOfficial(
         context: Context,
         token: String,
-        currentUserId: String,
+        targetChatId: String,
+        targetChatType: Int,
         audioFile: File,
         audioSeconds: Int,
         onPartialText: (String) -> Unit
@@ -241,20 +248,27 @@ object SpeechTranscriptionRepository {
         )
         val tempMsgId = messageRepository.sendMessage(
             token = token,
-            chatId = currentUserId,
-            chatType = 1,
+            chatId = targetChatId,
+            chatType = targetChatType,
             content = content,
             contentType = MessageItem.CONTENT_TYPE_AUDIO
         ).getOrElse { err ->
-            throw IllegalStateException("官方语音转文字通道请求失败：${err.message ?: "请稍后重试"}")
+            val rawReason = err.message.orEmpty()
+            val friendly = when {
+                rawReason.contains("好友") || rawReason.contains("禁言") ->
+                    "当前会话限制发送语音，无法通过官方通道转文字，可在设置中配置自定义语音转文字 API"
+                rawReason.isNotBlank() -> "官方语音转文字通道请求失败：$rawReason"
+                else -> "官方语音转文字通道请求失败，请稍后重试"
+            }
+            throw IllegalStateException(friendly)
         }
 
         try {
             try {
                 transcribeWithYunhuOfficialApi(
                     token = token,
-                    chatType = 1,
-                    chatId = currentUserId,
+                    chatType = targetChatType,
+                    chatId = targetChatId,
                     msgId = tempMsgId,
                     onPartialText = onPartialText
                 )
@@ -264,8 +278,8 @@ object SpeechTranscriptionRepository {
                 delay(350L)
                 transcribeWithYunhuOfficialApi(
                     token = token,
-                    chatType = 1,
-                    chatId = currentUserId,
+                    chatType = targetChatType,
+                    chatId = targetChatId,
                     msgId = tempMsgId,
                     onPartialText = onPartialText
                 )
@@ -276,8 +290,8 @@ object SpeechTranscriptionRepository {
                     messageRepository.recallMessage(
                         token = token,
                         msgId = tempMsgId,
-                        chatId = currentUserId,
-                        chatType = 1
+                        chatId = targetChatId,
+                        chatType = targetChatType
                     )
                 }.let { }
             }
