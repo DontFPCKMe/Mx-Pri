@@ -30,6 +30,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class AuthRepository {
     private val client = NetworkClient.okHttpClient
@@ -592,16 +593,19 @@ class AuthRepository {
         }.toString()
         val paths = listOf("/v1/user/coin-record", "/v1/user/coin-log", "/v1/coin/record")
         var lastError: Exception? = null
-        var sawUnsupportedEndpoint = false
+        var sawUnsupportedEndpoint = paths.all { it in unsupportedPaths }
         for (path in paths) {
+            if (path in unsupportedPaths) continue
             try {
                 val postReq = Request.Builder()
                     .url("$baseUrl$path")
                     .post(payload.toRequestBody("application/json".toMediaType()))
                     .header("token", token)
                     .build()
+                var post404 = false
                 val bodyText = client.newCall(postReq).execute().use { resp ->
                     if (resp.code == 404 || resp.code == 405) {
+                        post404 = true
                         sawUnsupportedEndpoint = true
                         null
                     } else if (!resp.isSuccessful) {
@@ -617,6 +621,7 @@ class AuthRepository {
                         .build()
                 ).execute().use { resp ->
                     if (resp.code == 404 || resp.code == 405) {
+                        if (post404) unsupportedPaths.add(path)
                         sawUnsupportedEndpoint = true
                         null
                     } else if (!resp.isSuccessful) {
@@ -785,17 +790,35 @@ class AuthRepository {
         token: String,
         fallbackMedals: List<UserMedal> = emptyList()
     ): Result<List<UserMedalDetail>> = withContext(Dispatchers.IO) {
+        val accountKey = LocalCache.currentAccountId()?.takeIf { it.isNotBlank() }
+            ?: token.take(24).ifBlank { "default" }
+        val localOrder = LocalCache.getLocalMedalOrder(accountKey)
+
+        fun applyLocalOrder(items: List<UserMedalDetail>): List<UserMedalDetail> {
+            if (localOrder == null) return items
+            val orderIndex = localOrder.withIndex().associate { it.value to it.index }
+            return items.map { medal ->
+                val idx = orderIndex[medal.id]
+                if (idx != null) medal.copy(isWearing = true, sort = (idx + 1).toLong())
+                else medal.copy(isWearing = false, sort = 0L)
+            }.sortedWith(compareByDescending<UserMedalDetail> { it.isWearing }.thenBy { it.sort }.thenBy { it.id })
+        }
+
         val paths = listOf("/v1/medal/list", "/v1/user/medal-list")
         for (path in paths) {
+            if (path in unsupportedPaths) continue
             try {
                 val postReq = Request.Builder()
                     .url("$baseUrl$path")
                     .post("{}".toRequestBody("application/json".toMediaType()))
                     .header("token", token)
                     .build()
+                var post404 = false
                 val bodyText = client.newCall(postReq).execute().use { resp ->
-                    if (resp.code == 404 || resp.code == 405) null
-                    else if (!resp.isSuccessful) null
+                    if (resp.code == 404 || resp.code == 405) {
+                        post404 = true
+                        null
+                    } else if (!resp.isSuccessful) null
                     else resp.body.string()
                 } ?: client.newCall(
                     Request.Builder()
@@ -804,7 +827,11 @@ class AuthRepository {
                         .header("token", token)
                         .build()
                 ).execute().use { resp ->
-                    if (!resp.isSuccessful) null else resp.body.string()
+                    if (resp.code == 404 || resp.code == 405) {
+                        if (post404) unsupportedPaths.add(path)
+                        null
+                    } else if (!resp.isSuccessful) null
+                    else resp.body.string()
                 } ?: continue
 
                 val root = json.parseToJsonElement(bodyText) as? JsonObject ?: continue
@@ -827,7 +854,7 @@ class AuthRepository {
                     )
                 }.sortedWith(compareByDescending<UserMedalDetail> { it.isWearing }.thenBy { it.sort })
                 if (list.isNotEmpty() || fallbackMedals.isEmpty()) {
-                    return@withContext Result.success(list)
+                    return@withContext Result.success(applyLocalOrder(list))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -835,14 +862,16 @@ class AuthRepository {
             }
         }
         Result.success(
-            fallbackMedals.sortedBy { it.sort }.map { m ->
-                UserMedalDetail(
-                    id = m.id,
-                    name = m.name,
-                    sort = m.sort,
-                    isWearing = true
-                )
-            }
+            applyLocalOrder(
+                fallbackMedals.sortedBy { it.sort }.map { m ->
+                    UserMedalDetail(
+                        id = m.id,
+                        name = m.name,
+                        sort = m.sort,
+                        isWearing = true
+                    )
+                }
+            )
         )
     }
 
@@ -868,38 +897,47 @@ class AuthRepository {
                 }
             )
         }.toString()
-        val paths = listOf("/v1/medal/sort", "/v1/user/medal-sort")
-        var lastError: Exception? = null
+        val paths = listOf("/v1/medal/sort", "/v1/user/medal-sort", "/v1/user/edit-medal", "/v1/medal/edit")
+        var lastNon404Error: Exception? = null
+        var remoteSucceeded = false
         for (path in paths) {
+            if (path in unsupportedPaths) continue
             try {
                 val req = Request.Builder()
                     .url("$baseUrl$path")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("token", token)
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 404 || resp.code == 405) {
-                        lastError = Exception("HTTP ${resp.code}")
+                        unsupportedPaths.add(path)
                         return@use
                     }
                     if (!resp.isSuccessful) {
-                        lastError = httpError(resp, "保存勋章顺序失败")
+                        lastNon404Error = httpError(resp, "保存勋章顺序失败")
                         return@use
                     }
                     val res = json.decodeFromString(BaseResponse.serializer(), resp.body.string())
                     if (res.code == 1) {
-                        return@withContext Result.success(Unit)
+                        remoteSucceeded = true
                     } else {
-                        lastError = Exception(res.msg.ifBlank { "保存勋章顺序失败" })
+                        lastNon404Error = Exception(res.msg.ifBlank { "保存勋章顺序失败" })
                     }
                 }
+                if (remoteSucceeded) break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lastError = e
+                lastNon404Error = e
             }
         }
-        Result.failure(lastError ?: Exception("保存勋章顺序失败"))
+        val accountKey = LocalCache.currentAccountId()?.takeIf { it.isNotBlank() }
+            ?: token.take(24).ifBlank { "default" }
+        if (remoteSucceeded || lastNon404Error == null) {
+            LocalCache.putLocalMedalOrder(accountKey, wearingMedalIds)
+            return@withContext Result.success(Unit)
+        }
+        Result.failure(lastNon404Error)
     }
 
     private fun extractArray(element: JsonElement?): JsonArray = when (element) {
@@ -939,6 +977,10 @@ class AuthRepository {
         return runCatching {
             SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
         }.getOrDefault(trimmed)
+    }
+
+    companion object {
+        private val unsupportedPaths = ConcurrentHashMap.newKeySet<String>()
     }
 }
 

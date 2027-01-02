@@ -5,10 +5,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.ui.icons.AutoMirroredIcon
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +64,17 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.juhao.murexide.music.FloatingMusicWindowMode
+import com.juhao.murexide.music.MusicHubScreen
+import com.juhao.murexide.music.MusicPlaybackState
+import com.juhao.murexide.music.MusicPlayerController
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
 import com.juhao.murexide.ui.conversationdetail.NewConversationActivity
 
@@ -70,6 +88,8 @@ fun ConversationListScreen(
     onConversationClick: (ConversationItem) -> Unit,
     onCreateClick: (CreationKind) -> Unit = {},
     currentConversation: ConversationItem? = null,
+    jumpNextUnreadTrigger: Long = 0L,
+    markAllReadTrigger: Long = 0L,
     searchViewModel: HomeSearchViewModel = androidx.lifecycle.viewmodel.compose.viewModel(factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>) =
@@ -106,6 +126,9 @@ fun ConversationListScreen(
 
     var openSwipeKey by remember { mutableStateOf<String?>(null) }
     var showCreateMenu by remember { mutableStateOf(false) }
+    var showMusicHubDialog by remember { mutableStateOf(false) }
+    var lastJumpedUnreadKey by remember { mutableStateOf<String?>(null) }
+    val musicPlaybackState by MusicPlayerController.state.collectAsStateWithLifecycle()
 
     val showSearchInTopBar by remember {
         derivedStateOf {
@@ -135,6 +158,70 @@ fun ConversationListScreen(
     val settingsStorage = remember { SettingsStorage(context) }
     val mergeSticky by settingsStorage.mergeStickyFlow.collectAsStateWithLifecycle(initialValue = false)
     val isStickyExpanded by settingsStorage.showStickyFlow.collectAsStateWithLifecycle(initialValue = true)
+
+    LaunchedEffect(markAllReadTrigger) {
+        if (markAllReadTrigger > 0L) {
+            viewModel.markAllAsRead()
+            lastJumpedUnreadKey = null
+        }
+    }
+
+    LaunchedEffect(jumpNextUnreadTrigger) {
+        if (jumpNextUnreadTrigger <= 0L) return@LaunchedEffect
+        val state = uiState as? ConversationUiState.Success ?: return@LaunchedEffect
+        val currentFiltered = state.conversations.filter { conversation ->
+            when (filter) {
+                ConversationFilter.ALL -> true
+                ConversationFilter.UNREAD -> conversation.hasUnread || conversation.isAtMentioned
+                ConversationFilter.GROUP -> conversation.chatType == 2
+                ConversationFilter.USER -> conversation.chatType == 1
+                ConversationFilter.BOT -> conversation.chatType == 3
+            }
+        }
+        val currentHasUnread = currentFiltered.any { it.hasUnread || it.isAtMentioned }
+        val effectiveList = if (currentHasUnread) {
+            currentFiltered
+        } else if (filter != ConversationFilter.ALL && state.conversations.any { it.hasUnread || it.isAtMentioned }) {
+            viewModel.setFilter(ConversationFilter.ALL)
+            state.conversations
+        } else {
+            currentFiltered
+        }
+
+        val (stickyList, normalList) = effectiveList.partition { stickyIds.contains(it.chatId) }
+        val allowCollapse = stickyList.size > 5
+        var collapsed = !isStickyExpanded && allowCollapse
+        if (mergeSticky && collapsed && stickyList.any { it.hasUnread || it.isAtMentioned }) {
+            settingsStorage.setShowSticky(true)
+            collapsed = false
+        }
+        val visibleItems = if (mergeSticky) {
+            if (collapsed) normalList else (stickyList + normalList)
+        } else {
+            effectiveList
+        }
+        val unreadEntries = visibleItems.withIndex().filter { (_, conv) ->
+            conv.hasUnread || conv.isAtMentioned
+        }
+        if (unreadEntries.isEmpty()) {
+            lastJumpedUnreadKey = null
+            listState.animateScrollToItem(0)
+            Toast.makeText(context, "暂无未读消息", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+
+        val prevIdx = unreadEntries.indexOfFirst { (_, conv) ->
+            "${conv.chatType}:${conv.chatId}" == lastJumpedUnreadKey
+        }
+        val nextEntry = unreadEntries[(prevIdx + 1) % unreadEntries.size]
+        lastJumpedUnreadKey = "${nextEntry.value.chatType}:${nextEntry.value.chatId}"
+
+        var headerCount = 2 // searchBar + tabBar
+        if (!mergeSticky && stickyList.isNotEmpty()) headerCount += 2 // stickyRow + stickyDivider
+        if (mergeSticky && allowCollapse) headerCount += 1 // collapseStickyButton
+        val targetIndex = (headerCount + nextEntry.index).coerceAtLeast(0)
+        listState.animateScrollToItem(targetIndex)
+    }
 
     val searchState by searchViewModel.uiState.collectAsStateWithLifecycle()
     val searchBarState = rememberSearchBarState()
@@ -184,6 +271,10 @@ fun ConversationListScreen(
         modifier = modifier,
         title = { Text("MurexideX") },
         actions = {
+            HomeMusicTopBarEntry(
+                playbackState = musicPlaybackState,
+                onClick = { showMusicHubDialog = true }
+            )
             AnimatedVisibility(
                 visible = showSearchInTopBar,
                 enter = fadeIn() + expandVertically(),
@@ -483,6 +574,180 @@ fun ConversationListScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (showMusicHubDialog) {
+        MusicHubFullScreenDialog(
+            playbackState = musicPlaybackState,
+            onDismiss = { showMusicHubDialog = false },
+            onSwitchToMiniWindow = {
+                MusicPlayerController.setFloatingPlayerVisible(true)
+                MusicPlayerController.setFloatingWindowMode(FloatingMusicWindowMode.MINI)
+                showMusicHubDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun HomeMusicTopBarEntry(
+    playbackState: MusicPlaybackState,
+    onClick: () -> Unit
+) {
+    val currentTrack = playbackState.currentTrack
+    val isPlaying = playbackState.isPlaying
+    val infiniteTransition = rememberInfiniteTransition(label = "home_music_spin")
+    val spinAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 8000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "home_music_cover_rotation"
+    )
+
+    val containerColor = if (currentTrack != null) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
+    }
+    val contentColor = if (currentTrack != null) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = containerColor,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isPlaying) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            }
+        ),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .padding(end = 2.dp)
+            .animateContentSize(animationSpec = spring())
+            .testTag("home_music_entry_button")
+    ) {
+        Row(
+            modifier = Modifier
+                .height(34.dp)
+                .padding(start = 6.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    .rotate(if (isPlaying) spinAngle else 0f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (currentTrack != null && currentTrack.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = currentTrack.coverUrl,
+                        contentDescription = "打开云音乐",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) AppIcons.GraphicEq else AppIcons.MusicNote,
+                        contentDescription = "打开云音乐",
+                        tint = contentColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Text(
+                text = currentTrack?.title ?: "云音乐",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 86.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MusicHubFullScreenDialog(
+    playbackState: MusicPlaybackState,
+    onDismiss: () -> Unit,
+    onSwitchToMiniWindow: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BackHandler(onBack = onDismiss)
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.LibraryMusic,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "云音乐",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("music_hub_dialog_close")
+                        ) {
+                            AutoMirroredIcon(AppIcons.ArrowBack, contentDescription = "返回")
+                        }
+                    },
+                    actions = {
+                        if (playbackState.currentTrack != null) {
+                            IconButton(
+                                onClick = onSwitchToMiniWindow,
+                                modifier = Modifier.testTag("music_hub_dialog_mini_window")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.PictureInPictureAlt,
+                                    contentDescription = "切为悬浮小窗",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            MusicHubScreen(
+                contentPadding = innerPadding,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

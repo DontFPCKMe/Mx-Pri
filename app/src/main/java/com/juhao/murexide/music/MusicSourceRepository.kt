@@ -5,37 +5,156 @@ import com.juhao.murexide.network.NetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * 多平台音乐数据源仓库（参考 QPlayer 多音源 + Cookie 账号同步架构）：
- * - 免登录即可搜索、试听、获取逐行歌词、下载音频并发送到聊天；
- * - 登录网易云音乐 / QQ音乐 / B站 账号后，可同步个人歌单与「我喜欢的音乐」；
- * - 当某个平台的 VIP 歌曲无直链时，自动跨源匹配同曲名+歌手的可播音源。
+ * - 快速并发 + 流式返回搜索，配合内存缓存与单平台超时隔离，杜绝慢源卡死；
+ * - 支持多档音质选择（标准 128k / 极高 320k / 无损 FLAC / Hi-Res 母带）与自动降级；
+ * - 严格跨源曲名+歌手+时长校验，杜绝播放音频与显示歌曲不一致。
  */
 object MusicSourceRepository {
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+    private const val SEARCH_CACHE_TTL_MS = 5 * 60_000L
+    private const val SEARCH_PLATFORM_TIMEOUT_MS = 3_200L
+
+    private data class CachedSearchEntry(
+        val timestampMs: Long,
+        val results: List<MusicTrack>
+    )
+
+    private val searchCache = ConcurrentHashMap<String, CachedSearchEntry>()
+
     private val httpClient by lazy {
         NetworkClient.okHttpClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    /** 多平台联合或单平台搜索（免登录可用） */
+    /** 专用于搜歌的快速客户端，单次请求超时严格控制在 3.5 秒以内 */
+    private val searchHttpClient by lazy {
+        NetworkClient.okHttpClient.newBuilder()
+            .connectTimeout(2200, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .callTimeout(3500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /**
+     * 流式多平台搜索：最快的平台返回即刻刷新 UI（通常 300~600ms 出结果），
+     * 其余平台陆续补全并去重交错合并，不会因单个平台卡顿拖慢整体搜索。
+     */
+    fun searchProgressive(
+        context: Context,
+        keyword: String,
+        platform: MusicPlatform? = null,
+        limit: Int = 20
+    ): Flow<List<MusicTrack>> = channelFlow {
+        val query = keyword.trim()
+        if (query.isBlank()) {
+            send(emptyList())
+            return@channelFlow
+        }
+        val cacheKey = "${platform?.id ?: "all"}:${query.lowercase(Locale.ROOT)}:$limit"
+        val cached = searchCache[cacheKey]
+        val now = System.currentTimeMillis()
+        if (cached != null && now - cached.timestampMs < SEARCH_CACHE_TTL_MS) {
+            send(cached.results)
+            return@channelFlow
+        }
+
+        val storage = MusicAccountStorage.getInstance(context)
+        if (platform != null) {
+            val cookie = storage.getSession(platform)?.cookie.orEmpty()
+            val single = withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                runCatching { searchSinglePlatform(query, platform, cookie, limit, searchHttpClient) }
+                    .getOrDefault(emptyList())
+            }.orEmpty()
+            if (single.isNotEmpty()) putSearchCache(cacheKey, single)
+            send(single)
+            return@channelFlow
+        }
+
+        val sessions = runCatching { storage.getSession(MusicPlatform.NETEASE) to storage.getSession(MusicPlatform.QQ) }
+            .getOrDefault(null to null)
+        val neteaseCookie = sessions.first?.cookie.orEmpty()
+        val qqCookie = sessions.second?.cookie.orEmpty()
+
+        val platformResults = LinkedHashMap<MusicPlatform, List<MusicTrack>>()
+        val mergeLock = Mutex()
+        val priorityOrder = listOf(
+            MusicPlatform.NETEASE,
+            MusicPlatform.KUWO,
+            MusicPlatform.QQ,
+            MusicPlatform.BILIBILI
+        )
+
+        suspend fun publishMerged() {
+            val merged = mergeLock.withLock {
+                val ordered = priorityOrder.mapNotNull { platformResults[it] }.filter { it.isNotEmpty() }
+                interleave(ordered).distinctBy { it.uniqueKey }
+            }
+            send(merged)
+        }
+
+        coroutineScope {
+            val tasks = listOf(
+                MusicPlatform.NETEASE to suspend { searchNetease(query, neteaseCookie, 12, searchHttpClient) },
+                MusicPlatform.KUWO to suspend { searchKuwo(query, 10, searchHttpClient) },
+                MusicPlatform.QQ to suspend { searchQq(query, qqCookie, 10, searchHttpClient) },
+                MusicPlatform.BILIBILI to suspend { searchBilibili(query, 6, searchHttpClient) }
+            )
+            tasks.forEach { (plat, fetcher) ->
+                launch {
+                    val items = withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                        runCatching { fetcher() }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    if (items.isNotEmpty()) {
+                        mergeLock.withLock { platformResults[plat] = items }
+                        publishMerged()
+                    }
+                }
+            }
+        }
+
+        val finalMerged = mergeLock.withLock {
+            val ordered = priorityOrder.mapNotNull { platformResults[it] }.filter { it.isNotEmpty() }
+            interleave(ordered).distinctBy { it.uniqueKey }
+        }
+        if (finalMerged.isNotEmpty()) {
+            putSearchCache(cacheKey, finalMerged)
+        }
+        send(finalMerged)
+    }.flowOn(Dispatchers.IO)
+
+    /** 多平台联合或单平台搜索（带超时与缓存） */
     suspend fun search(
         context: Context,
         keyword: String,
@@ -44,52 +163,82 @@ object MusicSourceRepository {
     ): List<MusicTrack> = withContext(Dispatchers.IO) {
         val query = keyword.trim()
         if (query.isBlank()) return@withContext emptyList()
+        val cacheKey = "${platform?.id ?: "all"}:${query.lowercase(Locale.ROOT)}:$limit"
+        val cached = searchCache[cacheKey]
+        if (cached != null && System.currentTimeMillis() - cached.timestampMs < SEARCH_CACHE_TTL_MS) {
+            return@withContext cached.results
+        }
         val storage = MusicAccountStorage.getInstance(context)
         if (platform != null) {
             val cookie = storage.getSession(platform)?.cookie.orEmpty()
-            return@withContext searchSinglePlatform(query, platform, cookie, limit)
+            val single = withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                runCatching { searchSinglePlatform(query, platform, cookie, limit, searchHttpClient) }
+                    .getOrDefault(emptyList())
+            }.orEmpty()
+            if (single.isNotEmpty()) putSearchCache(cacheKey, single)
+            return@withContext single
         }
-        coroutineScope {
+        val merged = coroutineScope {
             val netease = async {
-                runCatching {
-                    searchNetease(query, storage.getSession(MusicPlatform.NETEASE)?.cookie.orEmpty(), 12)
-                }.getOrDefault(emptyList())
-            }
-            val qq = async {
-                runCatching {
-                    searchQq(query, storage.getSession(MusicPlatform.QQ)?.cookie.orEmpty(), 10)
-                }.getOrDefault(emptyList())
+                withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                    runCatching {
+                        searchNetease(query, storage.getSession(MusicPlatform.NETEASE)?.cookie.orEmpty(), 12, searchHttpClient)
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
             }
             val kuwo = async {
-                runCatching { searchKuwo(query, 10) }.getOrDefault(emptyList())
+                withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                    runCatching { searchKuwo(query, 10, searchHttpClient) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val qq = async {
+                withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                    runCatching {
+                        searchQq(query, storage.getSession(MusicPlatform.QQ)?.cookie.orEmpty(), 10, searchHttpClient)
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
             }
             val bili = async {
-                runCatching { searchBilibili(query, 8) }.getOrDefault(emptyList())
+                withTimeoutOrNull(SEARCH_PLATFORM_TIMEOUT_MS) {
+                    runCatching { searchBilibili(query, 6, searchHttpClient) }.getOrDefault(emptyList())
+                }.orEmpty()
             }
             interleave(listOf(netease.await(), kuwo.await(), qq.await(), bili.await()))
+                .distinctBy { it.uniqueKey }
         }
+        if (merged.isNotEmpty()) putSearchCache(cacheKey, merged)
+        merged
+    }
+
+    private fun putSearchCache(key: String, results: List<MusicTrack>) {
+        if (searchCache.size > 48) {
+            val oldest = searchCache.entries.minByOrNull { it.value.timestampMs }?.key
+            if (oldest != null) searchCache.remove(oldest)
+        }
+        searchCache[key] = CachedSearchEntry(System.currentTimeMillis(), results)
     }
 
     private fun searchSinglePlatform(
         query: String,
         platform: MusicPlatform,
         cookie: String,
-        limit: Int
+        limit: Int,
+        client: OkHttpClient = searchHttpClient
     ): List<MusicTrack> = when (platform) {
-        MusicPlatform.NETEASE -> searchNetease(query, cookie, limit)
-        MusicPlatform.QQ -> searchQq(query, cookie, limit)
-        MusicPlatform.KUWO -> searchKuwo(query, limit)
-        MusicPlatform.BILIBILI -> searchBilibili(query, limit)
+        MusicPlatform.NETEASE -> searchNetease(query, cookie, limit, client)
+        MusicPlatform.QQ -> searchQq(query, cookie, limit, client)
+        MusicPlatform.KUWO -> searchKuwo(query, limit, client)
+        MusicPlatform.BILIBILI -> searchBilibili(query, limit, client)
     }
 
     /** 免登录热歌推荐榜（网易云热歌榜 + 飙升榜） */
     suspend fun fetchGuestRecommendations(context: Context): List<MusicTrack> = withContext(Dispatchers.IO) {
         val cookie = MusicAccountStorage.getInstance(context).getSession(MusicPlatform.NETEASE)?.cookie.orEmpty()
-        val hot = fetchNeteasePlaylistTracks("3778678", cookie, limit = 30)
+        val hot = withTimeoutOrNull(4500L) { fetchNeteasePlaylistTracks("3778678", cookie, limit = 30) }.orEmpty()
         if (hot.isNotEmpty()) return@withContext hot
-        val soar = fetchNeteasePlaylistTracks("19723756", cookie, limit = 30)
+        val soar = withTimeoutOrNull(4500L) { fetchNeteasePlaylistTracks("19723756", cookie, limit = 30) }.orEmpty()
         if (soar.isNotEmpty()) return@withContext soar
-        searchKuwo("热歌", 20)
+        withTimeoutOrNull(3500L) { searchKuwo("热歌", 20, searchHttpClient) }.orEmpty()
     }
 
     /** 验证 Cookie 并获取平台账号资料（用于 WebView 登录后同步资料） */
@@ -265,38 +414,85 @@ object MusicSourceRepository {
         }
     }
 
-    /** 解析最终可播放音频流地址（带跨源自动补全，确保免登录也能畅听） */
+    /**
+     * 解析最终可播放音频流地址（支持音质选择 + 严格曲目校验的跨源匹配）。
+     * 绝不会盲目取其他平台的第一条无关结果，避免出现“播放音频与显示歌曲不一致”。
+     */
     suspend fun resolvePlayableStream(
         context: Context,
-        track: MusicTrack
-    ): Pair<String, String>? = withContext(Dispatchers.IO) {
-        if (track.streamUrl.startsWith("http")) {
-            return@withContext track.streamUrl to track.referer
-        }
+        track: MusicTrack,
+        quality: MusicQuality? = null
+    ): ResolvedAudioStream? = withContext(Dispatchers.IO) {
         val storage = MusicAccountStorage.getInstance(context)
+        val desiredQuality = quality ?: storage.getPreferredQuality()
         val cookie = storage.getSession(track.platform)?.cookie.orEmpty()
 
+        var previewFallback: ResolvedAudioStream? = null
+
         val direct = when (track.platform) {
-            MusicPlatform.NETEASE -> resolveNeteaseStream(track.id, cookie)
-            MusicPlatform.QQ -> resolveQqStream(track.id, cookie)
-            MusicPlatform.KUWO -> resolveKuwoStream(track.id)
-            MusicPlatform.BILIBILI -> resolveBilibiliAudioStream(track.id, track.extraId, cookie)
+            MusicPlatform.NETEASE -> {
+                val (full, preview) = resolveNeteaseStream(track.id, cookie, desiredQuality, track.durationMs)
+                previewFallback = preview
+                full
+            }
+            MusicPlatform.QQ -> resolveQqStream(track.id, cookie, desiredQuality)
+            MusicPlatform.KUWO -> resolveKuwoStream(track.id, desiredQuality)
+            MusicPlatform.BILIBILI -> resolveBilibiliAudioStream(track.id, track.extraId, cookie, desiredQuality)
         }
         if (direct != null) return@withContext direct
 
-        // 跨源自动匹配可播音源（优先酷我免登录直链，再尝试 B站音频）
-        val fallbackQuery = "${track.title} ${track.artist}".trim()
-        val kuwoMatches = runCatching { searchKuwo(fallbackQuery, 3) }.getOrDefault(emptyList())
-        for (candidate in kuwoMatches) {
-            val url = resolveKuwoStream(candidate.id)
-            if (url != null) return@withContext url
+        // 严格校验的跨源自动匹配（先酷我，再 QQ，再网易云，最后 B站；仅接受高置信度匹配）
+        val fallbackQuery = buildCrossSourceQuery(track)
+        val qqCookie = storage.getSession(MusicPlatform.QQ)?.cookie.orEmpty()
+        val neteaseCookie = storage.getSession(MusicPlatform.NETEASE)?.cookie.orEmpty()
+
+        if (track.platform != MusicPlatform.KUWO) {
+            val kuwoMatches = withTimeoutOrNull(3200L) {
+                runCatching { searchKuwo(fallbackQuery, 8, searchHttpClient) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val bestKuwo = rankVerifiedCandidates(track, kuwoMatches, minScore = 65)
+            for (candidate in bestKuwo) {
+                val stream = resolveKuwoStream(candidate.id, desiredQuality)
+                if (stream != null) return@withContext stream
+            }
         }
-        val biliMatches = runCatching { searchBilibili(fallbackQuery, 2) }.getOrDefault(emptyList())
-        for (candidate in biliMatches) {
-            val url = resolveBilibiliAudioStream(candidate.id, candidate.extraId, "")
-            if (url != null) return@withContext url
+
+        if (track.platform != MusicPlatform.QQ) {
+            val qqMatches = withTimeoutOrNull(3200L) {
+                runCatching { searchQq(fallbackQuery, qqCookie, 6, searchHttpClient) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val bestQq = rankVerifiedCandidates(track, qqMatches, minScore = 68)
+            for (candidate in bestQq) {
+                val stream = resolveQqStream(candidate.id, qqCookie, desiredQuality)
+                if (stream != null) return@withContext stream
+            }
         }
-        null
+
+        if (track.platform != MusicPlatform.NETEASE) {
+            val neMatches = withTimeoutOrNull(3200L) {
+                runCatching { searchNetease(fallbackQuery, neteaseCookie, 6, searchHttpClient) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val bestNe = rankVerifiedCandidates(track, neMatches, minScore = 68)
+            for (candidate in bestNe) {
+                val (full, preview) = resolveNeteaseStream(candidate.id, neteaseCookie, desiredQuality, candidate.durationMs)
+                if (full != null) return@withContext full
+                if (previewFallback == null && preview != null) previewFallback = preview
+            }
+        }
+
+        if (track.platform != MusicPlatform.BILIBILI) {
+            val biliMatches = withTimeoutOrNull(3200L) {
+                runCatching { searchBilibili(fallbackQuery, 8, searchHttpClient) }.getOrDefault(emptyList())
+            }.orEmpty()
+            // B站视频标题噪声大，采用更严格的校验阈值，防止播错翻唱/解说/鬼畜
+            val bestBili = rankVerifiedCandidates(track, biliMatches, minScore = 76)
+            for (candidate in bestBili) {
+                val stream = resolveBilibiliAudioStream(candidate.id, candidate.extraId, "", desiredQuality)
+                if (stream != null) return@withContext stream
+            }
+        }
+
+        previewFallback
     }
 
     /** 获取同步 LRC 歌词（含翻译） */
@@ -353,9 +549,12 @@ object MusicSourceRepository {
         if (pair != null) {
             return@withContext parseLrc(pair.first, pair.second)
         }
-        // 如果其他平台无歌词，尝试用网易云搜索匹配歌词
+        // 其他平台无歌词时，用网易云精准匹配曲名+歌手获取歌词
         if (track.platform != MusicPlatform.NETEASE) {
-            val matched = runCatching { searchNetease("${track.title} ${track.artist}", "", 1).firstOrNull() }.getOrNull()
+            val candidates = runCatching {
+                searchNetease(buildCrossSourceQuery(track), "", 5, searchHttpClient)
+            }.getOrDefault(emptyList())
+            val matched = rankVerifiedCandidates(track, candidates, minScore = 62).firstOrNull()
             if (matched != null) {
                 val json = getJson(
                     url = "https://music.163.com/api/song/lyric?id=${matched.id}&lv=1&tv=1",
@@ -369,16 +568,18 @@ object MusicSourceRepository {
         emptyList()
     }
 
-    /** 下载音乐到本地音频文件（用于“发送音乐为音频”与离线缓存，参考 QPlayer 下载插件） */
+    /** 下载音乐到本地音频文件（用于“发送音乐为音频”与离线缓存） */
     suspend fun downloadTrackToFile(
         context: Context,
         track: MusicTrack,
+        quality: MusicQuality? = null,
         onProgress: (Float) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolved = resolvePlayableStream(context, track)
+            val resolved = resolvePlayableStream(context, track, quality)
                 ?: error("未找到该歌曲的可下载音频源")
-            val (streamUrl, referer) = resolved
+            val streamUrl = resolved.url
+            val referer = resolved.referer.orEmpty()
             val dir = File(context.cacheDir, "music_downloads").apply { mkdirs() }
             val safeName = "${track.platformId}_${track.id}_${track.title}"
                 .replace(Regex("[^0-9A-Za-z\\u4e00-\\u9fa5_\\-]"), "_")
@@ -402,7 +603,7 @@ object MusicSourceRepository {
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("音频下载失败 (HTTP ${resp.code})")
-                val body = resp.body ?: error("音频数据为空")
+                val body = resp.body
                 val total = body.contentLength()
                 val tmp = File(dir, "$safeName.$ext.part")
                 body.byteStream().use { input ->
@@ -432,9 +633,129 @@ object MusicSourceRepository {
         }
     }
 
+    // ---- 严格曲目匹配算法（防止跨源播错歌） ----
+
+    private val noiseKeywords = listOf(
+        "dj", "remix", "翻唱", "cover", "伴奏", "纯音乐", "教学", "吉他谱", "钢琴谱",
+        "鬼畜", "解说", "混剪", "变速", "0.8x", "1.2x", "加速", "降调", "升调", "live", "现场", "铃声", "片段"
+    )
+
+    private fun buildCrossSourceQuery(track: MusicTrack): String {
+        val cleanTitle = stripBracketSuffix(track.title)
+        val primaryArtist = track.artist
+            .split('/', '、', ',', '&')
+            .firstOrNull()
+            ?.trim()
+            ?.takeUnless { it == "未知歌手" || it == "B站 UP主" }
+            .orEmpty()
+        return "$cleanTitle $primaryArtist".trim()
+    }
+
+    private fun rankVerifiedCandidates(
+        target: MusicTrack,
+        candidates: List<MusicTrack>,
+        minScore: Int
+    ): List<MusicTrack> {
+        return candidates
+            .map { candidate -> candidate to computeTrackMatchScore(target, candidate) }
+            .filter { it.second >= minScore }
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
+
+    private fun computeTrackMatchScore(target: MusicTrack, candidate: MusicTrack): Int {
+        val tTitleFull = normalizeForMatch(target.title)
+        val cTitleFull = normalizeForMatch(candidate.title)
+        val tTitleCore = normalizeForMatch(stripBracketSuffix(target.title))
+        val cTitleCore = normalizeForMatch(stripBracketSuffix(candidate.title))
+        if (tTitleCore.isBlank() || cTitleCore.isBlank()) return 0
+
+        var score = 0
+        when {
+            tTitleFull == cTitleFull || tTitleCore == cTitleCore -> score += 62
+            cTitleCore.contains(tTitleCore) && tTitleCore.length >= 2 -> {
+                val lenRatio = tTitleCore.length.toFloat() / cTitleCore.length.coerceAtLeast(1)
+                score += if (lenRatio >= 0.55f) 50 else 36
+            }
+            tTitleCore.contains(cTitleCore) && cTitleCore.length >= 2 -> {
+                val lenRatio = cTitleCore.length.toFloat() / tTitleCore.length.coerceAtLeast(1)
+                score += if (lenRatio >= 0.55f) 46 else 30
+            }
+            else -> {
+                val overlap = charBigramDice(tTitleCore, cTitleCore)
+                if (overlap < 0.55f) return 0
+                score += (overlap * 52).toInt()
+            }
+        }
+
+        // 歌手校验
+        val targetArtists = splitArtists(target.artist)
+        val candArtists = splitArtists(candidate.artist)
+        if (targetArtists.isNotEmpty()) {
+            val artistMatched = targetArtists.any { ta ->
+                candArtists.any { ca -> ca == ta || ca.contains(ta) || ta.contains(ca) } ||
+                    cTitleFull.contains(ta)
+            }
+            score += if (artistMatched) 32 else -22
+        } else {
+            score += 10
+        }
+
+        // 过滤版本污染（原曲不是 DJ/翻唱/伴奏/Live，但候选包含这些词时重罚）
+        val targetLower = target.title.lowercase(Locale.ROOT)
+        val candLower = candidate.title.lowercase(Locale.ROOT)
+        for (noise in noiseKeywords) {
+            if (candLower.contains(noise) && !targetLower.contains(noise)) {
+                score -= 38
+                break
+            }
+        }
+
+        // 时长校验（双方时长均有效时）
+        if (target.durationMs > 30_000L && candidate.durationMs > 30_000L) {
+            val diffMs = abs(target.durationMs - candidate.durationMs)
+            when {
+                diffMs <= 8_000L -> score += 16
+                diffMs <= 20_000L -> score += 8
+                diffMs <= 35_000L -> score += 0
+                diffMs > 60_000L -> score -= 42
+                else -> score -= 20
+            }
+        }
+
+        return score
+    }
+
+    private fun stripBracketSuffix(raw: String): String =
+        raw.replace(Regex("""[\(\[（【《].*?[\)\]）】》]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private fun normalizeForMatch(raw: String): String =
+        raw.lowercase(Locale.ROOT)
+            .replace(Regex("""[\s\-_·.,!?'":;~`!@#\$%^&*()+=\[\]{}|\\/<>《》（）【】、，。！？]"""), "")
+
+    private fun splitArtists(raw: String): List<String> =
+        raw.split('/', '、', ',', '&', '×')
+            .map { normalizeForMatch(it) }
+            .filter { it.length >= 2 && it != "未知歌手" && it != "b站up主" }
+
+    private fun charBigramDice(a: String, b: String): Float {
+        if (a.length < 2 || b.length < 2) return if (a == b) 1f else 0f
+        val setA = a.windowed(2).toSet()
+        val setB = b.windowed(2).toSet()
+        val inter = setA.intersect(setB).size
+        return (2f * inter) / (setA.size + setB.size).coerceAtLeast(1)
+    }
+
     // ---- 各平台搜索与解析实现 ----
 
-    private fun searchNetease(query: String, cookie: String, limit: Int): List<MusicTrack> {
+    private fun searchNetease(
+        query: String,
+        cookie: String,
+        limit: Int,
+        client: OkHttpClient = searchHttpClient
+    ): List<MusicTrack> {
         val body = FormBody.Builder()
             .add("s", query)
             .add("type", "1")
@@ -449,7 +770,7 @@ object MusicSourceRepository {
             .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
             .build()
         val json = runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) null else JSONObject(resp.body.string())
             }
         }.getOrNull() ?: return emptyList()
@@ -503,30 +824,94 @@ object MusicSourceRepository {
         }
     }
 
-    private fun resolveNeteaseStream(songId: String, cookie: String): Pair<String, String>? {
-        val json = getJson(
-            url = "https://music.163.com/api/song/enhance/player/url?ids=[$songId]&br=320000",
+    /** 返回 Pair(完整版流, 30秒试听流回退) */
+    private fun resolveNeteaseStream(
+        songId: String,
+        cookie: String,
+        quality: MusicQuality,
+        expectedDurationMs: Long
+    ): Pair<ResolvedAudioStream?, ResolvedAudioStream?> {
+        var previewStream: ResolvedAudioStream? = null
+
+        // 1. 优先 v1 音质接口（支持 standard / exhigh / lossless / hires）
+        val v1Json = getJson(
+            url = "https://music.163.com/api/song/enhance/player/url/v1?ids=[$songId]&level=${quality.neteaseLevel}&encodeType=flac",
             referer = MusicPlatform.NETEASE.defaultReferer,
             cookie = cookie
         )
-        val first = json?.optJSONArray("data")?.optJSONObject(0)
-        val directUrl = normalizeHttps(first?.optString("url"))
-        if (directUrl.startsWith("http")) {
-            return directUrl to MusicPlatform.NETEASE.defaultReferer
+        val v1First = v1Json?.optJSONArray("data")?.optJSONObject(0)
+        if (v1First != null) {
+            val directUrl = normalizeHttps(v1First.optString("url"))
+            if (directUrl.startsWith("http")) {
+                val isTrial = !v1First.isNull("freeTrialInfo") && v1First.optJSONObject("freeTrialInfo") != null
+                val actualMs = v1First.optLong("time", 0L)
+                val looksTruncated = isTrial || (expectedDurationMs > 90_000L && actualMs in 1L..45_000L)
+                val br = v1First.optInt("br", 0)
+                val type = v1First.optString("type").uppercase(Locale.ROOT)
+                val levelLabel = formatBitrateLabel(br, type, quality)
+                val stream = ResolvedAudioStream(
+                    url = directUrl,
+                    referer = MusicPlatform.NETEASE.defaultReferer,
+                    actualQualityLabel = if (looksTruncated) "试听片段" else levelLabel,
+                    sourcePlatform = MusicPlatform.NETEASE
+                )
+                if (!looksTruncated) return stream to null
+                previewStream = stream
+            }
         }
-        // 免登录公开外链检测（检查重定向是否指向有效 mp3 而非 404 页）
+
+        // 2. 经典 br 接口
+        val legacyJson = getJson(
+            url = "https://music.163.com/api/song/enhance/player/url?ids=[$songId]&br=${quality.neteaseBr}",
+            referer = MusicPlatform.NETEASE.defaultReferer,
+            cookie = cookie
+        )
+        val legacyFirst = legacyJson?.optJSONArray("data")?.optJSONObject(0)
+        if (legacyFirst != null) {
+            val directUrl = normalizeHttps(legacyFirst.optString("url"))
+            if (directUrl.startsWith("http")) {
+                val isTrial = !legacyFirst.isNull("freeTrialInfo") && legacyFirst.optJSONObject("freeTrialInfo") != null
+                val actualMs = legacyFirst.optLong("time", 0L)
+                val looksTruncated = isTrial || (expectedDurationMs > 90_000L && actualMs in 1L..45_000L)
+                val br = legacyFirst.optInt("br", quality.neteaseBr)
+                val type = legacyFirst.optString("type").uppercase(Locale.ROOT)
+                val stream = ResolvedAudioStream(
+                    url = directUrl,
+                    referer = MusicPlatform.NETEASE.defaultReferer,
+                    actualQualityLabel = if (looksTruncated) "试听片段" else formatBitrateLabel(br, type, quality),
+                    sourcePlatform = MusicPlatform.NETEASE
+                )
+                if (!looksTruncated) return stream to null
+                if (previewStream == null) previewStream = stream
+            }
+        }
+
+        // 3. 免登录公开外链检测
         val outer = "https://music.163.com/song/media/outer/url?id=$songId.mp3"
         val verified = verifyAudioRedirect(outer, MusicPlatform.NETEASE.defaultReferer)
-        if (verified != null) return verified to MusicPlatform.NETEASE.defaultReferer
-        return null
+        if (verified != null) {
+            return ResolvedAudioStream(
+                url = verified,
+                referer = MusicPlatform.NETEASE.defaultReferer,
+                actualQualityLabel = "标准 128k",
+                sourcePlatform = MusicPlatform.NETEASE
+            ) to previewStream
+        }
+        return null to previewStream
     }
 
-    private fun searchQq(query: String, cookie: String, limit: Int): List<MusicTrack> {
+    private fun searchQq(
+        query: String,
+        cookie: String,
+        limit: Int,
+        client: OkHttpClient = searchHttpClient
+    ): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val json = getJson(
             url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=$limit&w=$encoded&format=json&cr=1",
             referer = MusicPlatform.QQ.defaultReferer,
-            cookie = cookie
+            cookie = cookie,
+            client = client
         ) ?: return emptyList()
         val list = json.optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list") ?: return emptyList()
         return buildList {
@@ -602,46 +987,84 @@ object MusicSourceRepository {
         }
     }
 
-    private fun resolveQqStream(songMid: String, cookie: String): Pair<String, String>? {
+    private fun resolveQqStream(
+        songMid: String,
+        cookie: String,
+        quality: MusicQuality
+    ): ResolvedAudioStream? {
         val uin = extractCookieValue(cookie, "uin")?.removePrefix("o")?.trimStart('0').orEmpty().ifBlank { "0" }
-        val payload = JSONObject().apply {
-            put("req_0", JSONObject().apply {
-                put("module", "vkey.GetVkeyServer")
-                put("method", "CgiGetVkey")
-                put("param", JSONObject().apply {
-                    put("guid", "10000")
-                    put("songmid", JSONArray().put(songMid))
-                    put("songtype", JSONArray().put(0))
-                    put("uin", uin)
-                    put("loginflag", if (cookie.isNotBlank()) 1 else 0)
-                    put("platform", "20")
-                })
-            })
-        }.toString()
-        val req = Request.Builder()
-            .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
-            .post(payload.toRequestBody("application/json".toMediaType()))
-            .header("User-Agent", DESKTOP_UA)
-            .header("Referer", MusicPlatform.QQ.defaultReferer)
-            .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
-            .build()
-        val json = runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else JSONObject(resp.body.string())
+        val attempts = buildList {
+            when (quality) {
+                MusicQuality.HIRES, MusicQuality.LOSSLESS -> {
+                    add(Triple("F000$songMid.flac", "FLAC 无损", true))
+                    add(Triple("M800$songMid.mp3", "极高 320k", true))
+                    add(Triple("M500$songMid.mp3", "标准 128k", true))
+                }
+                MusicQuality.HIGH -> {
+                    add(Triple("M800$songMid.mp3", "极高 320k", true))
+                    add(Triple("M500$songMid.mp3", "标准 128k", true))
+                }
+                MusicQuality.STANDARD -> {
+                    add(Triple("M500$songMid.mp3", "标准 128k", true))
+                }
             }
-        }.getOrNull() ?: return null
-        val data = json.optJSONObject("req_0")?.optJSONObject("data") ?: return null
-        val purl = data.optJSONArray("midurlinfo")?.optJSONObject(0)?.optString("purl").orEmpty()
-        if (purl.isBlank()) return null
-        val sip = data.optJSONArray("sip")?.optString(0).orEmpty().ifBlank { "https://ws.stream.qqmusic.qq.com/" }
-        return "${normalizeHttps(sip)}$purl" to MusicPlatform.QQ.defaultReferer
+            add(Triple("", "标准 128k", false))
+        }
+
+        for ((filename, label, withFilename) in attempts) {
+            val payload = JSONObject().apply {
+                put("req_0", JSONObject().apply {
+                    put("module", "vkey.GetVkeyServer")
+                    put("method", "CgiGetVkey")
+                    put("param", JSONObject().apply {
+                        put("guid", "10000")
+                        put("songmid", JSONArray().put(songMid))
+                        put("songtype", JSONArray().put(0))
+                        if (withFilename && filename.isNotBlank()) {
+                            put("filename", JSONArray().put(filename))
+                        }
+                        put("uin", uin)
+                        put("loginflag", if (cookie.isNotBlank()) 1 else 0)
+                        put("platform", "20")
+                    })
+                })
+            }.toString()
+            val req = Request.Builder()
+                .url("https://u.y.qq.com/cgi-bin/musicu.fcg")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .header("User-Agent", DESKTOP_UA)
+                .header("Referer", MusicPlatform.QQ.defaultReferer)
+                .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
+                .build()
+            val json = runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else JSONObject(resp.body.string())
+                }
+            }.getOrNull() ?: continue
+            val data = json.optJSONObject("req_0")?.optJSONObject("data") ?: continue
+            val purl = data.optJSONArray("midurlinfo")?.optJSONObject(0)?.optString("purl").orEmpty()
+            if (purl.isBlank()) continue
+            val sip = data.optJSONArray("sip")?.optString(0).orEmpty().ifBlank { "https://ws.stream.qqmusic.qq.com/" }
+            return ResolvedAudioStream(
+                url = "${normalizeHttps(sip)}$purl",
+                referer = MusicPlatform.QQ.defaultReferer,
+                actualQualityLabel = label,
+                sourcePlatform = MusicPlatform.QQ
+            )
+        }
+        return null
     }
 
-    private fun searchKuwo(query: String, limit: Int): List<MusicTrack> {
+    private fun searchKuwo(
+        query: String,
+        limit: Int,
+        client: OkHttpClient = searchHttpClient
+    ): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val raw = getText(
             url = "https://search.kuwo.cn/r.s?all=$encoded&ft=music&itemset=web_2013&client=kt&pn=0&rn=$limit&rformat=json&encoding=utf8",
-            referer = MusicPlatform.KUWO.defaultReferer
+            referer = MusicPlatform.KUWO.defaultReferer,
+            client = client
         ) ?: return emptyList()
         val normalized = raw.replace('\'', '"')
         val json = runCatching { JSONObject(normalized) }.getOrNull() ?: return emptyList()
@@ -674,21 +1097,54 @@ object MusicSourceRepository {
         }
     }
 
-    private fun resolveKuwoStream(rid: String): Pair<String, String>? {
-        val json = getJson(
-            url = "https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=$rid&format=mp3",
-            referer = MusicPlatform.KUWO.defaultReferer
-        )
-        val url = normalizeHttps(json?.optString("url"))
-        if (url.startsWith("http")) return url to MusicPlatform.KUWO.defaultReferer
+    private fun resolveKuwoStream(rid: String, quality: MusicQuality): ResolvedAudioStream? {
+        val attempts = when (quality) {
+            MusicQuality.HIRES, MusicQuality.LOSSLESS -> listOf(
+                Triple("2000kflac", "flac", "FLAC 无损"),
+                Triple("320kmp3", "mp3", "极高 320k"),
+                Triple("128kmp3", "mp3", "标准 128k")
+            )
+            MusicQuality.HIGH -> listOf(
+                Triple("320kmp3", "mp3", "极高 320k"),
+                Triple("128kmp3", "mp3", "标准 128k")
+            )
+            MusicQuality.STANDARD -> listOf(
+                Triple("128kmp3", "mp3", "标准 128k")
+            )
+        }
+        for ((br, fmt, label) in attempts) {
+            val json = getJson(
+                url = "https://antiserver.kuwo.cn/anti.s?type=convert_url3&rid=$rid&br=$br&format=$fmt",
+                referer = MusicPlatform.KUWO.defaultReferer
+            )
+            val url = normalizeHttps(json?.optString("url"))
+            if (url.startsWith("http")) {
+                val actualLabel = when {
+                    url.contains(".flac", true) -> "FLAC 无损"
+                    url.contains("320", true) -> "极高 320k"
+                    else -> label
+                }
+                return ResolvedAudioStream(
+                    url = url,
+                    referer = MusicPlatform.KUWO.defaultReferer,
+                    actualQualityLabel = actualLabel,
+                    sourcePlatform = MusicPlatform.KUWO
+                )
+            }
+        }
         return null
     }
 
-    private fun searchBilibili(query: String, limit: Int): List<MusicTrack> {
+    private fun searchBilibili(
+        query: String,
+        limit: Int,
+        client: OkHttpClient = searchHttpClient
+    ): List<MusicTrack> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val json = getJson(
             url = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&tids=3&page=1&page_size=$limit&keyword=$encoded",
-            referer = MusicPlatform.BILIBILI.defaultReferer
+            referer = MusicPlatform.BILIBILI.defaultReferer,
+            client = client
         ) ?: return emptyList()
         val results = json.optJSONObject("data")?.optJSONArray("result") ?: return emptyList()
         return buildList {
@@ -719,7 +1175,12 @@ object MusicSourceRepository {
         }
     }
 
-    private fun resolveBilibiliAudioStream(bvid: String, knownCid: String, cookie: String): Pair<String, String>? {
+    private fun resolveBilibiliAudioStream(
+        bvid: String,
+        knownCid: String,
+        cookie: String,
+        quality: MusicQuality
+    ): ResolvedAudioStream? {
         val cid = knownCid.ifBlank {
             val view = getJson(
                 url = "https://api.bilibili.com/x/web-interface/view?bvid=$bvid",
@@ -730,20 +1191,61 @@ object MusicSourceRepository {
         }
         if (cid.isBlank()) return null
         val play = getJson(
-            url = "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=64&fnval=16",
+            url = "https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=16",
             referer = MusicPlatform.BILIBILI.defaultReferer,
             cookie = cookie
         )
-        val audioArr = play?.optJSONObject("data")?.optJSONObject("dash")?.optJSONArray("audio")
-        if (audioArr != null && audioArr.length() > 0) {
-            val url = normalizeHttps(audioArr.optJSONObject(0)?.optString("baseUrl"))
-                .ifBlank { normalizeHttps(audioArr.optJSONObject(0)?.optString("base_url")) }
-            if (url.startsWith("http")) return url to MusicPlatform.BILIBILI.defaultReferer
+        val dash = play?.optJSONObject("data")?.optJSONObject("dash") ?: return null
+        val flacAudio = dash.optJSONObject("flac")?.optJSONObject("audio")
+        if ((quality == MusicQuality.HIRES || quality == MusicQuality.LOSSLESS) && flacAudio != null) {
+            val url = normalizeHttps(flacAudio.optString("baseUrl"))
+                .ifBlank { normalizeHttps(flacAudio.optString("base_url")) }
+            if (url.startsWith("http")) {
+                return ResolvedAudioStream(
+                    url = url,
+                    referer = MusicPlatform.BILIBILI.defaultReferer,
+                    actualQualityLabel = "Hi-Res FLAC",
+                    sourcePlatform = MusicPlatform.BILIBILI
+                )
+            }
         }
-        return null
+        val audioArr = dash.optJSONArray("audio") ?: return null
+        if (audioArr.length() == 0) return null
+        val streams = buildList {
+            for (i in 0 until audioArr.length()) {
+                val obj = audioArr.optJSONObject(i) ?: continue
+                val url = normalizeHttps(obj.optString("baseUrl"))
+                    .ifBlank { normalizeHttps(obj.optString("base_url")) }
+                if (url.startsWith("http")) {
+                    add(Triple(obj.optInt("bandwidth", 0), obj.optInt("id", 0), url))
+                }
+            }
+        }.sortedBy { it.first }
+        if (streams.isEmpty()) return null
+
+        val chosen = when (quality) {
+            MusicQuality.STANDARD -> streams.first()
+            MusicQuality.HIGH -> streams[streams.size / 2]
+            MusicQuality.LOSSLESS, MusicQuality.HIRES -> streams.last()
+        }
+        val kbps = (chosen.first / 1000).coerceAtLeast(64)
+        return ResolvedAudioStream(
+            url = chosen.third,
+            referer = MusicPlatform.BILIBILI.defaultReferer,
+            actualQualityLabel = "${kbps}k AAC",
+            sourcePlatform = MusicPlatform.BILIBILI
+        )
     }
 
     // ---- 工具函数 ----
+
+    private fun formatBitrateLabel(br: Int, type: String, requested: MusicQuality): String = when {
+        br >= 1_200_000 -> "Hi-Res"
+        type == "FLAC" || br >= 700_000 -> "FLAC 无损"
+        br >= 280_000 -> "极高 320k"
+        br in 1..190_000 -> "标准 128k"
+        else -> "${requested.shortLabel} ${requested.badge}"
+    }
 
     private fun verifyAudioRedirect(url: String, referer: String): String? {
         val req = Request.Builder()
@@ -754,7 +1256,7 @@ object MusicSourceRepository {
             .get()
             .build()
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            searchHttpClient.newCall(req).execute().use { resp ->
                 val finalUrl = resp.request.url.toString()
                 val ct = resp.header("Content-Type").orEmpty().lowercase()
                 if (resp.isSuccessful && !finalUrl.contains("/404") &&
@@ -766,12 +1268,22 @@ object MusicSourceRepository {
         }.getOrNull()
     }
 
-    private fun getJson(url: String, referer: String = "", cookie: String = ""): JSONObject? {
-        val txt = getText(url, referer, cookie) ?: return null
+    private fun getJson(
+        url: String,
+        referer: String = "",
+        cookie: String = "",
+        client: OkHttpClient = httpClient
+    ): JSONObject? {
+        val txt = getText(url, referer, cookie, client) ?: return null
         return runCatching { JSONObject(txt) }.getOrNull()
     }
 
-    private fun getText(url: String, referer: String = "", cookie: String = ""): String? {
+    private fun getText(
+        url: String,
+        referer: String = "",
+        cookie: String = "",
+        client: OkHttpClient = httpClient
+    ): String? {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", DESKTOP_UA)
@@ -781,7 +1293,7 @@ object MusicSourceRepository {
             }
             .build()
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) null else resp.body.string()
             }
         }.getOrNull()
@@ -815,7 +1327,7 @@ object MusicSourceRepository {
         val transMap = parseMap(rawTrans).toMap()
         return mainLines.map { (ts, text) ->
             val trans = transMap[ts]
-                ?: transMap.entries.firstOrNull { kotlin.math.abs(it.key - ts) <= 350L }?.value.orEmpty()
+                ?: transMap.entries.firstOrNull { abs(it.key - ts) <= 350L }?.value.orEmpty()
             LrcLine(timeMs = ts, text = text, translation = trans)
         }
     }

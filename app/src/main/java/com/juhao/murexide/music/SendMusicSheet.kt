@@ -63,6 +63,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.juhao.murexide.ui.components.AppLoadingIndicator
 import com.juhao.murexide.ui.icons.AppIcons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -100,17 +103,22 @@ fun SendMusicSheet(
 
     var sendingTrackKey by remember { mutableStateOf<String?>(null) }
     var sendingProgress by remember { mutableFloatStateOf(0f) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     fun doSearch() {
         val q = keyword.trim()
         keyboard?.hide()
+        searchJob?.cancel()
         if (q.isBlank()) return
-        scope.launch {
-            isSearching = true
-            searchTracks = runCatching {
-                MusicSourceRepository.search(context, q, platform, limit = 18)
-            }.getOrDefault(emptyList())
-            isSearching = false
+        isSearching = true
+        searchTracks = emptyList()
+        searchJob = scope.launch {
+            MusicSourceRepository.searchProgressive(context, q, platform, limit = 18)
+                .catch { isSearching = false }
+                .onCompletion { isSearching = false }
+                .collect { tracks ->
+                    searchTracks = tracks
+                }
         }
     }
 

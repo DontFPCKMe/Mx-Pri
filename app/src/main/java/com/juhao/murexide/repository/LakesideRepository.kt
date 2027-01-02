@@ -162,6 +162,7 @@ class LakesideRepository(
             if (keyword.isNotBlank()) put("keyword", keyword)
             put("size", size)
             put("excludeCommunity", excludeCommunity)
+            put("postPreview", "1")
         }
     ).map { root ->
         val data = root["data"] as? JsonObject

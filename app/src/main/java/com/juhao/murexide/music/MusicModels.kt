@@ -103,6 +103,86 @@ enum class MusicPlaybackMode(val label: String) {
     SHUFFLE("随机播放")
 }
 
+enum class MusicQuality(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val badge: String,
+    val description: String,
+    val neteaseLevel: String,
+    val neteaseBr: Int,
+    val kuwoBr: String,
+    val qqPrefix: String,
+    val qqExt: String
+) {
+    STANDARD(
+        id = "standard",
+        label = "标准音质",
+        shortLabel = "标准",
+        badge = "128k",
+        description = "流畅省流量 · MP3 128kbps",
+        neteaseLevel = "standard",
+        neteaseBr = 128000,
+        kuwoBr = "128kmp3",
+        qqPrefix = "M500",
+        qqExt = "mp3"
+    ),
+    HIGH(
+        id = "high",
+        label = "极高音质",
+        shortLabel = "极高",
+        badge = "320k",
+        description = "高清立体声 · MP3 320kbps",
+        neteaseLevel = "exhigh",
+        neteaseBr = 320000,
+        kuwoBr = "320kmp3",
+        qqPrefix = "M800",
+        qqExt = "mp3"
+    ),
+    LOSSLESS(
+        id = "lossless",
+        label = "无损音质",
+        shortLabel = "无损",
+        badge = "FLAC",
+        description = "CD 级无损 · FLAC",
+        neteaseLevel = "lossless",
+        neteaseBr = 999000,
+        kuwoBr = "2000kflac",
+        qqPrefix = "F000",
+        qqExt = "flac"
+    ),
+    HIRES(
+        id = "hires",
+        label = "Hi-Res 母带",
+        shortLabel = "Hi-Res",
+        badge = "HR",
+        description = "高解析母带 · 自动优先最高码率",
+        neteaseLevel = "hires",
+        neteaseBr = 1999000,
+        kuwoBr = "2000kflac",
+        qqPrefix = "F000",
+        qqExt = "flac"
+    );
+
+    companion object {
+        fun fromId(id: String?): MusicQuality =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: HIGH
+    }
+}
+
+enum class FloatingMusicWindowMode {
+    MINI,
+    EDGE_DOCKED,
+    EXPANDED
+}
+
+data class ResolvedAudioStream(
+    val url: String,
+    val referer: String? = null,
+    val actualQualityLabel: String = "",
+    val sourcePlatform: MusicPlatform? = null
+)
+
 data class MusicPlaybackState(
     val currentTrack: MusicTrack? = null,
     val queue: List<MusicTrack> = emptyList(),
@@ -112,9 +192,13 @@ data class MusicPlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playbackMode: MusicPlaybackMode = MusicPlaybackMode.LIST_LOOP,
+    val preferredQuality: MusicQuality = MusicQuality.HIGH,
+    val actualQualityLabel: String = "",
+    val resolvedSourceName: String = "",
     val lyrics: List<LrcLine> = emptyList(),
     val activeLyricIndex: Int = -1,
     val floatingPlayerVisible: Boolean = false,
+    val floatingWindowMode: FloatingMusicWindowMode = FloatingMusicWindowMode.MINI,
     val floatingLyricsEnabled: Boolean = false,
     val floatingLyricsLocked: Boolean = false,
     val errorMessage: String? = null

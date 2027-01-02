@@ -87,12 +87,17 @@ import com.juhao.murexide.datastore.UserAccount
 import com.juhao.murexide.data.local.LocalCache
 import com.juhao.murexide.ui.chat.ChatScreen
 import com.juhao.murexide.ui.chat.ChatViewModel
+import android.os.SystemClock
+import android.widget.Toast
+import com.juhao.murexide.repository.ConversationRepository
 import com.juhao.murexide.ui.components.UnreadCountBadge
 import com.juhao.murexide.ui.components.Avatar
 import com.juhao.murexide.ui.components.AccountQuickSwitchMenu
+import com.juhao.murexide.ui.components.MessagesQuickActionMenu
 import com.juhao.murexide.ui.community.CommunityScreen
 import com.juhao.murexide.ui.discover.DiscoverScreen
 import com.juhao.murexide.ui.settings.SettingsActivity
+import com.juhao.murexide.ui.theme.UiCache
 import com.juhao.murexide.utils.UpdateInfo
 import com.juhao.murexide.utils.checkForUpdateWithDetails
 import androidx.compose.foundation.combinedClickable
@@ -212,9 +217,13 @@ private fun HomeWideNavigationRail(
     account: UserAccount,
     accounts: List<UserAccount>,
     showAccountMenu: Boolean,
+    showMessagesMenu: Boolean,
     onNavigate: (String) -> Unit,
     onShowAccountMenu: () -> Unit,
     onDismissAccountMenu: () -> Unit,
+    onShowMessagesMenu: () -> Unit,
+    onDismissMessagesMenu: () -> Unit,
+    onMarkAllRead: () -> Unit,
 ) {
     val state = rememberWideNavigationRailState()
     val scope = rememberCoroutineScope()
@@ -308,11 +317,35 @@ private fun HomeWideNavigationRail(
                 WideNavigationRailItem(
                     railExpanded = expanded,
                     icon = {
-                        HomeNavigationIcon(
-                            item = item,
-                            selected = selected,
-                            badges = badges
-                        )
+                        if (item.route == "conversations") {
+                            Box(
+                                modifier = Modifier.combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onNavigate(item.route) },
+                                    onLongClick = onShowMessagesMenu,
+                                    onLongClickLabel = "打开消息菜单"
+                                )
+                            ) {
+                                HomeNavigationIcon(
+                                    item = item,
+                                    selected = selected,
+                                    badges = badges
+                                )
+                                MessagesQuickActionMenu(
+                                    expanded = showMessagesMenu,
+                                    unreadCount = badges.conversations,
+                                    onMarkAllRead = onMarkAllRead,
+                                    onDismissRequest = onDismissMessagesMenu
+                                )
+                            }
+                        } else {
+                            HomeNavigationIcon(
+                                item = item,
+                                selected = selected,
+                                badges = badges
+                            )
+                        }
                     },
                     label = { Text(item.title) },
                     selected = selected,
@@ -329,6 +362,7 @@ private fun TelegramFloatingNavigationBar(
     navItems: List<HomeNavItem>,
     badges: HomeBadges,
     showAccountMenu: Boolean,
+    showMessagesMenu: Boolean,
     accounts: List<UserAccount>,
     currentAccountId: String,
     selectedIndicatorColor: Color,
@@ -337,6 +371,9 @@ private fun TelegramFloatingNavigationBar(
     onNavigate: (String) -> Unit,
     onShowAccountMenu: () -> Unit,
     onDismissAccountMenu: () -> Unit,
+    onShowMessagesMenu: () -> Unit,
+    onDismissMessagesMenu: () -> Unit,
+    onMarkAllRead: () -> Unit,
 ) {
     val liquidGlassEnabled = LocalLiquidGlassEnabled.current
     val liquidGlassBlur = LocalLiquidGlassBlur.current
@@ -452,16 +489,22 @@ private fun TelegramFloatingNavigationBar(
                     navItems.forEach { item ->
                         val selected = currentRoute == item.route
                         val interactionSource = remember(item.route) { MutableInteractionSource() }
-                        val interactionModifier = if (item.route == "mine") {
-                            Modifier.combinedClickable(
+                        val interactionModifier = when (item.route) {
+                            "mine" -> Modifier.combinedClickable(
                                 interactionSource = interactionSource,
                                 indication = null,
                                 onClick = { onNavigate(item.route) },
                                 onLongClick = onShowAccountMenu,
                                 onLongClickLabel = "打开账号菜单"
                             )
-                        } else {
-                            Modifier.selectable(
+                            "conversations" -> Modifier.combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onNavigate(item.route) },
+                                onLongClick = onShowMessagesMenu,
+                                onLongClickLabel = "打开消息菜单"
+                            )
+                            else -> Modifier.selectable(
                                 selected = selected,
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -496,6 +539,13 @@ private fun TelegramFloatingNavigationBar(
                                     accounts = accounts,
                                     currentAccountId = currentAccountId,
                                     onDismissRequest = onDismissAccountMenu
+                                )
+                            } else if (item.route == "conversations") {
+                                MessagesQuickActionMenu(
+                                    expanded = showMessagesMenu,
+                                    unreadCount = badges.conversations,
+                                    onMarkAllRead = onMarkAllRead,
+                                    onDismissRequest = onDismissMessagesMenu
                                 )
                             }
                         }
@@ -674,7 +724,12 @@ fun MainScreen(
     val badges = HomeBadges(unreadCount, contactState.pendingRequestCount)
     var isContactNewMessagesVisible by remember { mutableStateOf(false) }
 
+    val mainScope = rememberCoroutineScope()
     var showAccountMenu by remember { mutableStateOf(false) }
+    var showMessagesMenu by remember { mutableStateOf(false) }
+    var jumpNextUnreadTrigger by remember { mutableLongStateOf(0L) }
+    var markAllReadTrigger by remember { mutableLongStateOf(0L) }
+    var lastMessagesTapMs by remember { mutableLongStateOf(0L) }
     val accountStorage = remember(context.applicationContext) {
         AccountStorage.getInstance(context.applicationContext)
     }
@@ -726,12 +781,66 @@ fun MainScreen(
     }
 
     val navigateTo: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+        if (route == "conversations") {
+            val now = SystemClock.uptimeMillis()
+            val isDoubleTap = (now - lastMessagesTapMs) in 1L..380L
+            if (isDoubleTap) {
+                lastMessagesTapMs = 0L
+                if (navController.currentDestination?.route != "conversations") {
+                    navController.navigate("conversations") {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+                jumpNextUnreadTrigger += 1L
+            } else {
+                lastMessagesTapMs = now
+                if (navController.currentDestination?.route != "conversations") {
+                    navController.navigate("conversations") {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
             }
-            launchSingleTop = true
-            restoreState = true
+        } else {
+            lastMessagesTapMs = 0L
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val markAllMessagesRead: () -> Unit = {
+        markAllReadTrigger += 1L
+        mainScope.launch {
+            val cached = LocalCache.getCachedConversations(account.id)
+            val unreadItems = cached.filter { it.hasUnread || it.isAtMentioned }
+            if (unreadItems.isEmpty() && unreadCount <= 0) {
+                Toast.makeText(context, "当前暂无未读消息", Toast.LENGTH_SHORT).show()
+            } else {
+                val repo = ConversationRepository()
+                unreadItems.forEach { conv ->
+                    LocalCache.clearUnread(account.id, conv.chatId, conv.chatType)
+                    runCatching { repo.dismissNotification(token, conv.chatId) }
+                }
+                val currentCached = UiCache.conversation.value
+                if (currentCached.isNotEmpty()) {
+                    UiCache.conversation.value = currentCached.map {
+                        if (it.hasUnread || it.isAtMentioned) it.copy(unreadMessage = 0, at = 0) else it
+                    }
+                }
+                Toast.makeText(context, "已将全部消息设为已读", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -822,7 +931,34 @@ fun MainScreen(
                                     }
                                 }
 
-                                "conversations", "contacts" -> {
+                                "conversations" -> {
+                                    Box(
+                                        modifier = Modifier.combinedClickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { navigateTo(item.route) },
+                                            onLongClick = { showMessagesMenu = true },
+                                            onLongClickLabel = "打开消息菜单"
+                                        )
+                                    ) {
+                                        BadgedBox(badge = { UnreadCountBadge(badges.countFor(item.route)) }) {
+                                            AnimatedNavigationSymbol(
+                                                outlineIcon = item.outlineIcon,
+                                                filledIcon = item.filledIcon,
+                                                selected = selected,
+                                                contentDescription = item.title
+                                            )
+                                        }
+                                        MessagesQuickActionMenu(
+                                            expanded = showMessagesMenu,
+                                            unreadCount = badges.conversations,
+                                            onMarkAllRead = markAllMessagesRead,
+                                            onDismissRequest = { showMessagesMenu = false }
+                                        )
+                                    }
+                                }
+
+                                "contacts" -> {
                                     BadgedBox(badge = { UnreadCountBadge(badges.countFor(item.route)) }) {
                                         AnimatedNavigationSymbol(
                                             outlineIcon = item.outlineIcon,
@@ -868,14 +1004,21 @@ fun MainScreen(
                                 .navigationBarsPadding()
                                 .padding(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 10.dp),
                             onTabLongClick = { index ->
-                                if (navItems[index].route == "mine") showAccountMenu = true
+                                when (navItems[index].route) {
+                                    "mine" -> showAccountMenu = true
+                                    "conversations" -> showMessagesMenu = true
+                                }
                             },
                             onTabLongClickLabel = { index ->
-                                if (navItems[index].route == "mine") "打开账号菜单" else null
+                                when (navItems[index].route) {
+                                    "mine" -> "打开账号菜单"
+                                    "conversations" -> "打开消息菜单"
+                                    else -> null
+                                }
                             },
                         ) { index, selected, overlayPass ->
                             val item = navItems[index]
-                            if (item.route == "mine") {
+                            if (item.route == "mine" || item.route == "conversations") {
                                 Box(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.Center
@@ -895,12 +1038,21 @@ fun MainScreen(
                                         HomeNavigationText(item, compact = true)
                                     }
                                     if (!overlayPass) {
-                                        AccountQuickSwitchMenu(
-                                            expanded = showAccountMenu,
-                                            accounts = loggedInAccounts,
-                                            currentAccountId = account.id,
-                                            onDismissRequest = { showAccountMenu = false }
-                                        )
+                                        if (item.route == "mine") {
+                                            AccountQuickSwitchMenu(
+                                                expanded = showAccountMenu,
+                                                accounts = loggedInAccounts,
+                                                currentAccountId = account.id,
+                                                onDismissRequest = { showAccountMenu = false }
+                                            )
+                                        } else {
+                                            MessagesQuickActionMenu(
+                                                expanded = showMessagesMenu,
+                                                unreadCount = badges.conversations,
+                                                onMarkAllRead = markAllMessagesRead,
+                                                onDismissRequest = { showMessagesMenu = false }
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -918,6 +1070,7 @@ fun MainScreen(
                             navItems = navItems,
                             badges = badges,
                             showAccountMenu = showAccountMenu,
+                            showMessagesMenu = showMessagesMenu,
                             accounts = loggedInAccounts,
                             currentAccountId = account.id,
                             selectedIndicatorColor = if (themeColor == "WHITE") {
@@ -930,6 +1083,9 @@ fun MainScreen(
                             onNavigate = navigateTo,
                             onShowAccountMenu = { showAccountMenu = true },
                             onDismissAccountMenu = { showAccountMenu = false },
+                            onShowMessagesMenu = { showMessagesMenu = true },
+                            onDismissMessagesMenu = { showMessagesMenu = false },
+                            onMarkAllRead = markAllMessagesRead,
                         )
                     }
                 }
@@ -949,9 +1105,13 @@ fun MainScreen(
                         account = account,
                         accounts = loggedInAccounts,
                         showAccountMenu = showAccountMenu,
+                        showMessagesMenu = showMessagesMenu,
                         onNavigate = navigateTo,
                         onShowAccountMenu = { showAccountMenu = true },
-                        onDismissAccountMenu = { showAccountMenu = false }
+                        onDismissAccountMenu = { showAccountMenu = false },
+                        onShowMessagesMenu = { showMessagesMenu = true },
+                        onDismissMessagesMenu = { showMessagesMenu = false },
+                        onMarkAllRead = markAllMessagesRead
                     )
                 }
                 NavHost(
@@ -1031,7 +1191,9 @@ fun MainScreen(
                                         )
                                     }
                                 },
-                                onCreateClick = { kind -> CreationActivity.start(context, kind) }
+                                onCreateClick = { kind -> CreationActivity.start(context, kind) },
+                                jumpNextUnreadTrigger = jumpNextUnreadTrigger,
+                                markAllReadTrigger = markAllReadTrigger
                             )
 
                             if (isBigScreen && bigScreenEnabled) {

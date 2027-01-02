@@ -80,12 +80,22 @@ class ConversationRepository {
                         val conversationList = ConversationList.ADAPTER.decode(responseBody)
 
                         if (conversationList.status?.code == 1) {
+                            val localRemarks = LocalCache.currentAccountId()
+                                ?.let { LocalCache.getAllFriendRemarks(it) }
+                                .orEmpty()
                             val items = conversationList.data_.map { conversationData ->
+                                val chatTypeInt = conversationData.chat_type.toInt()
+                                val serverRemark = conversationData.remark.takeIf { it.isNotEmpty() }
+                                val effectiveRemark = if (chatTypeInt == 1 && serverRemark == null) {
+                                    localRemarks[conversationData.chat_id]?.remarkName?.takeIf { it.isNotBlank() }
+                                } else {
+                                    serverRemark
+                                }
                                 ConversationItem(
                                     chatId = conversationData.chat_id,
-                                    chatType = conversationData.chat_type.toInt(),
+                                    chatType = chatTypeInt,
                                     name = conversationData.name,
-                                    remark = conversationData.remark.takeIf { it.isNotEmpty() },
+                                    remark = effectiveRemark,
                                     chatContent = conversationData.chat_content.takeIf { it.isNotEmpty() } ?: "[消息]",
                                     timestampMs = conversationData.timestamp_ms,
                                     sendTimestamp = conversationData.send_timestamp

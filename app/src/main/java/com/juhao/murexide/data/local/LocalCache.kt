@@ -6,6 +6,7 @@ import com.juhao.murexide.data.BlacklistedUserItem
 import com.juhao.murexide.data.CoinRecordItem
 import com.juhao.murexide.data.ConversationItem
 import com.juhao.murexide.data.ConversationKey
+import com.juhao.murexide.data.ExtraRemarkItem
 import com.juhao.murexide.data.MessageItem
 import com.juhao.murexide.data.MessageTag
 import com.juhao.murexide.data.StickyItem
@@ -23,7 +24,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,6 +39,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.round
 
+@Serializable
+data class LocalFriendRemark(
+    val remarkName: String = "",
+    val phoneNumber: String = "",
+    val extraRemarks: List<ExtraRemarkItem> = emptyList()
+)
+
 object LocalCache {
     const val KIND_CONTACTS = "contacts"
     const val KIND_REQUESTS = "requests"
@@ -43,6 +54,8 @@ object LocalCache {
     const val KIND_MEMBERS = "members"
     const val KIND_BLACKLIST = "blacklist"
     const val KIND_COIN_HISTORY = "coin_history"
+    const val KIND_FRIEND_REMARK = "friend_remark"
+    const val KIND_MEDAL_ORDER = "medal_order"
 
     private const val CONVERSATION_MD5_KEY = "conversation_md5"
     private const val CONTACT_MD5_KEY = "contact_md5"
@@ -63,6 +76,8 @@ object LocalCache {
     private var settingsJob: Job? = null
     private val inMemoryBlacklists = ConcurrentHashMap<String, List<BlacklistedUserItem>>()
     private val inMemoryCoinRecords = ConcurrentHashMap<String, List<CoinRecordItem>>()
+    private val inMemoryFriendRemarks = ConcurrentHashMap<String, Map<String, LocalFriendRemark>>()
+    private val inMemoryMedalOrders = ConcurrentHashMap<String, List<Long>>()
 
     fun initialize(context: Context, scope: CoroutineScope, initialCacheEnabled: Boolean) {
         database = LocalCacheDatabase.getInstance(context)
@@ -502,9 +517,111 @@ object LocalCache {
             }
         }
 
+    suspend fun getAllFriendRemarks(accountId: String): Map<String, LocalFriendRemark> =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext emptyMap()
+            inMemoryFriendRemarks[accountId]?.let { return@withContext it }
+            val raw = runCatching {
+                database?.payloads()?.get(accountId, KIND_FRIEND_REMARK, "all")?.payload
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    json.decodeFromString(
+                        MapSerializer(String.serializer(), LocalFriendRemark.serializer()),
+                        raw
+                    )
+                }.getOrNull()
+                if (decoded != null) {
+                    inMemoryFriendRemarks[accountId] = decoded
+                    return@withContext decoded
+                }
+            }
+            emptyMap()
+        }
+
+    suspend fun getFriendRemark(accountId: String, chatId: String): LocalFriendRemark? {
+        if (accountId.isBlank() || chatId.isBlank()) return null
+        return getAllFriendRemarks(accountId)[chatId]
+    }
+
+    suspend fun putFriendRemark(
+        accountId: String,
+        chatId: String,
+        remark: LocalFriendRemark
+    ) = withContext(Dispatchers.IO) {
+        if (accountId.isBlank() || chatId.isBlank()) return@withContext
+        val current = getAllFriendRemarks(accountId).toMutableMap()
+        val isBlankRemark = remark.remarkName.isBlank() &&
+            remark.phoneNumber.isBlank() &&
+            remark.extraRemarks.isEmpty()
+        if (isBlankRemark) {
+            current.remove(chatId)
+        } else {
+            current[chatId] = remark
+        }
+        val snapshot = current.toMap()
+        inMemoryFriendRemarks[accountId] = snapshot
+        runCatching {
+            val payload = json.encodeToString(
+                MapSerializer(String.serializer(), LocalFriendRemark.serializer()),
+                snapshot
+            )
+            database?.payloads()?.put(
+                CachedPayloadEntity(
+                    accountId = accountId,
+                    kind = KIND_FRIEND_REMARK,
+                    scope = "all",
+                    payload = payload,
+                    updatedAt = System.currentTimeMillis(),
+                    expiresAt = 0L
+                )
+            )
+        }
+    }
+
+    suspend fun getLocalMedalOrder(accountId: String): List<Long>? =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext null
+            inMemoryMedalOrders[accountId]?.let { return@withContext it }
+            val raw = runCatching {
+                database?.payloads()?.get(accountId, KIND_MEDAL_ORDER, "wearing")?.payload
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                val decoded = runCatching {
+                    json.decodeFromString(ListSerializer(Long.serializer()), raw)
+                }.getOrNull()
+                if (decoded != null) {
+                    inMemoryMedalOrders[accountId] = decoded
+                    return@withContext decoded
+                }
+            }
+            null
+        }
+
+    suspend fun putLocalMedalOrder(accountId: String, wearingMedalIds: List<Long>) =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank()) return@withContext
+            inMemoryMedalOrders[accountId] = wearingMedalIds
+            runCatching {
+                val payload = json.encodeToString(ListSerializer(Long.serializer()), wearingMedalIds)
+                database?.payloads()?.put(
+                    CachedPayloadEntity(
+                        accountId = accountId,
+                        kind = KIND_MEDAL_ORDER,
+                        scope = "wearing",
+                        payload = payload,
+                        updatedAt = System.currentTimeMillis(),
+                        expiresAt = 0L
+                    )
+                )
+            }
+        }
+
     suspend fun purgeAccount(accountId: String) = withContext(Dispatchers.IO) {
         inMemoryBlacklists.remove(accountId)
         inMemoryCoinRecords.remove(accountId)
+        inMemoryFriendRemarks.remove(accountId)
+        inMemoryMedalOrders.remove(accountId)
         val database = db()
         database.states().deleteAccount(accountId)
         database.openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")

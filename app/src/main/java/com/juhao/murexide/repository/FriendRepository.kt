@@ -8,6 +8,7 @@ import com.juhao.murexide.data.ContactRequestList
 import com.juhao.murexide.data.DeleteFriendResponse
 import com.juhao.murexide.data.ExtraRemarkItem
 import com.juhao.murexide.data.local.LocalCache
+import com.juhao.murexide.data.local.LocalFriendRemark
 import com.juhao.murexide.network.NetworkClient
 import com.juhao.murexide.proto.friend.address_book_list
 import com.juhao.murexide.proto.friend.address_book_list_send
@@ -32,6 +33,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private val protobufMediaType = "application/octet-stream".toMediaType()
 
@@ -74,15 +76,23 @@ class FriendRepository(
                         val bookList = address_book_list.ADAPTER.decode(responseBody)
 
                         if (bookList.status?.code == 1) {
+                            val accountId = LocalCache.currentAccountId()
+                            val localRemarks = accountId?.let { LocalCache.getAllFriendRemarks(it) }.orEmpty()
                             val groups = bookList.data_.map { groupData ->
                                 ContactGroup(
                                     groupName = groupData.list_name,
                                     chatType = groupData.chat_type,
                                     contacts = groupData.data_.map { item ->
+                                        val serverRemark = item.remark.takeIf { it.isNotEmpty() }
+                                        val effectiveRemark = if (groupData.chat_type == 1 && serverRemark == null) {
+                                            localRemarks[item.chat_id]?.remarkName?.takeIf { it.isNotBlank() }
+                                        } else {
+                                            serverRemark
+                                        }
                                         ContactItem(
                                             chatId = item.chat_id,
                                             chatType = groupData.chat_type,
-                                            remark = item.remark.takeIf { it.isNotEmpty() },
+                                            remark = effectiveRemark,
                                             avatarUrl = item.avatar_url,
                                             permissionLevel = item.permisson_level,
                                             noDisturb = item.noDisturb,
@@ -91,12 +101,12 @@ class FriendRepository(
                                     }
                                 )
                             }
-                            LocalCache.currentAccountId()?.let { accountId ->
+                            accountId?.let { id ->
                                 if (md5.isBlank() || groups.isNotEmpty()) {
-                                    cacheContacts(accountId, groups)
+                                    cacheContacts(id, groups)
                                 }
                                 if (bookList.md5.isNotBlank()) {
-                                    LocalCache.setContactMd5(accountId, bookList.md5)
+                                    LocalCache.setContactMd5(id, bookList.md5)
                                 }
                             }
                             Result.success(groups)
@@ -395,6 +405,8 @@ class FriendRepository(
         phoneNumber: String,
         extraRemarks: List<ExtraRemarkItem>
     ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val trimmedRemark = remarkName.trim()
+        val trimmedPhone = phoneNumber.trim()
         val cleanedExtras = extraRemarks
             .map { ExtraRemarkItem(it.key.trim(), it.value.trim()) }
             .filter { it.key.isNotEmpty() || it.value.isNotEmpty() }
@@ -406,26 +418,83 @@ class FriendRepository(
         val payload = json.encodeToString(
             buildJsonObject {
                 put("chatId", chatId)
+                put("friendId", chatId)
                 put("userId", chatId)
-                put("remark", remarkName.trim())
-                put("remarkName", remarkName.trim())
-                put("phone", phoneNumber.trim())
-                put("phoneNumber", phoneNumber.trim())
+                put("remark", trimmedRemark)
+                put("remarkName", trimmedRemark)
+                put("remark_name", trimmedRemark)
+                put("phone", trimmedPhone)
+                put("phoneNumber", trimmedPhone)
+                put("phone_number", trimmedPhone)
                 put("extraRemark", extraJson)
+                put("extra_remark", extraJson)
             }
         )
-        val primary = postActionWithFallback(
-            token = token,
-            payload = payload,
-            paths = listOf("/v1/friend/edit-remark", "/v1/user/edit-remark"),
-            fallbackError = "保存备注失败"
-        )
-        primary.onSuccess {
-            LocalCache.currentAccountId()?.let { accountId ->
-                LocalCache.setConversationRemark(accountId, chatId, 1, remarkName.trim())
+        val candidatePaths = buildList {
+            workingRemarkPath?.let { add(it) }
+            addAll(
+                listOf(
+                    "/v1/friend/remark",
+                    "/v1/friend/edit-remark",
+                    "/v1/friend/set-remark",
+                    "/v1/friend/save-remark",
+                    "/v1/friend/remark-edit",
+                    "/v1/user/remark",
+                    "/v1/user/edit-remark",
+                    "/v1/user/set-remark",
+                    "/v1/remark/save",
+                    "/v1/remark/edit"
+                )
+            )
+        }.distinct().filterNot { it in unsupportedPaths }
+
+        var lastNon404Error: Exception? = null
+        var remoteSucceeded = false
+        for (path in candidatePaths) {
+            try {
+                val request = Request.Builder()
+                    .url("$baseUrl$path")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("token", token)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404 || response.code == 405) {
+                        unsupportedPaths.add(path)
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        lastNon404Error = Exception("HTTP error: ${response.code}")
+                        return@use
+                    }
+                    val result = json.decodeFromString<DeleteFriendResponse>(response.body.string())
+                    if (result.code == 1) {
+                        workingRemarkPath = path
+                        remoteSucceeded = true
+                    } else {
+                        lastNon404Error = Exception(result.msg.ifBlank { "保存备注失败" })
+                    }
+                }
+                if (remoteSucceeded) break
+            } catch (e: Exception) {
+                lastNon404Error = e
             }
         }
-        primary
+
+        val accountId = blacklistAccountKey(token)
+        if (remoteSucceeded || lastNon404Error == null) {
+            LocalCache.putFriendRemark(
+                accountId = accountId,
+                chatId = chatId,
+                remark = LocalFriendRemark(
+                    remarkName = trimmedRemark,
+                    phoneNumber = trimmedPhone,
+                    extraRemarks = cleanedExtras
+                )
+            )
+            LocalCache.setConversationRemark(accountId, chatId, 1, trimmedRemark)
+            return@withContext Result.success(true)
+        }
+        Result.failure(lastNon404Error)
     }
 
     private fun blacklistAccountKey(token: String): String =
@@ -589,17 +658,20 @@ class FriendRepository(
         )
         val paths = listOf("/v1/user/black-list", "/v1/friend/black-list")
         var lastError: Exception? = null
-        var sawUnsupportedEndpoint = false
+        var sawUnsupportedEndpoint = paths.all { it in unsupportedPaths }
 
         for (path in paths) {
+            if (path in unsupportedPaths) continue
             try {
                 val postReq = Request.Builder()
                     .url("$baseUrl$path")
                     .post(payload.toRequestBody("application/json".toMediaType()))
                     .header("token", token)
                     .build()
+                var post404 = false
                 val bodyText = client.newCall(postReq).execute().use { resp ->
                     if (resp.code == 404 || resp.code == 405) {
+                        post404 = true
                         sawUnsupportedEndpoint = true
                         null
                     } else if (!resp.isSuccessful) {
@@ -615,6 +687,7 @@ class FriendRepository(
                         .build()
                 ).execute().use { resp ->
                     if (resp.code == 404 || resp.code == 405) {
+                        if (post404) unsupportedPaths.add(path)
                         sawUnsupportedEndpoint = true
                         null
                     } else if (!resp.isSuccessful) {
@@ -758,4 +831,10 @@ class FriendRepository(
         keys.firstNotNullOfOrNull { key ->
             (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         }.orEmpty()
+
+    companion object {
+        private val unsupportedPaths = ConcurrentHashMap.newKeySet<String>()
+        @Volatile
+        private var workingRemarkPath: String? = null
+    }
 }

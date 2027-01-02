@@ -75,6 +75,9 @@ import com.juhao.murexide.ui.components.AppLoadingIndicator
 import com.juhao.murexide.ui.icons.AppFilledIcons
 import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.ui.icons.AutoMirroredIcon
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 
 /**
@@ -125,6 +128,7 @@ fun MusicHubScreen(
 
     var downloadingTrackKey by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadGuestRecommendations() {
         scope.launch {
@@ -138,18 +142,23 @@ fun MusicHubScreen(
     fun performSearch() {
         val q = searchKeyword.trim()
         keyboard?.hide()
+        searchJob?.cancel()
         if (q.isBlank()) {
             hasSearched = false
+            isSearching = false
             searchResults = emptyList()
             return
         }
-        scope.launch {
-            isSearching = true
-            hasSearched = true
-            searchResults = runCatching {
-                MusicSourceRepository.search(context, q, selectedPlatform, limit = 24)
-            }.getOrDefault(emptyList())
-            isSearching = false
+        isSearching = true
+        hasSearched = true
+        searchResults = emptyList()
+        searchJob = scope.launch {
+            MusicSourceRepository.searchProgressive(context, q, selectedPlatform, limit = 24)
+                .catch { isSearching = false }
+                .onCompletion { isSearching = false }
+                .collect { tracks ->
+                    searchResults = tracks
+                }
         }
     }
 
@@ -329,6 +338,41 @@ fun MusicHubScreen(
                             )
                         }
                     }
+
+                    // 音质选择快捷栏
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "播放音质",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(MusicQuality.entries, key = { "hub_q_${it.id}" }) { quality ->
+                                val selected = playbackState.preferredQuality == quality
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        MusicPlayerController.setAudioQuality(context, quality)
+                                        Toast.makeText(context, "已切换为${quality.label}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${quality.shortLabel} ${quality.badge}",
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("music_quality_chip_${quality.id}")
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -425,7 +469,7 @@ fun MusicHubScreen(
                 val showingList = if (hasSearched) searchResults else guestTracks
                 val loadingNow = if (hasSearched) isSearching else isLoadingGuest
 
-                if (loadingNow) {
+                if (loadingNow && showingList.isEmpty()) {
                     item(key = "music_search_loading") {
                         Box(
                             modifier = Modifier
@@ -470,22 +514,31 @@ fun MusicHubScreen(
                     }
                 } else {
                     item(key = "music_list_label") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (hasSearched) "搜索结果 (${showingList.size})" else "免登录热歌推荐",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                MusicPlayerController.playTrack(context, showingList.first(), showingList)
-                            }) {
-                                Icon(AppIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(2.dp))
-                                Text("播放全部")
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (hasSearched) {
+                                        if (isSearching) "搜索结果 (${showingList.size}) · 正在补全..." else "搜索结果 (${showingList.size})"
+                                    } else {
+                                        "免登录热歌推荐"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    MusicPlayerController.playTrack(context, showingList.first(), showingList)
+                                }) {
+                                    Icon(AppIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("播放全部")
+                                }
+                            }
+                            if (loadingNow) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                         }
                     }

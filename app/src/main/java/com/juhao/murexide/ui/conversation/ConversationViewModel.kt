@@ -428,6 +428,38 @@ class ConversationViewModel(
         }
     }
 
+    fun markAllAsRead(): Int {
+        val currentState = _uiState.value
+        if (currentState !is ConversationUiState.Success) return 0
+        val unreadTargets = currentState.conversations.filter { it.hasUnread || it.isAtMentioned }
+        if (unreadTargets.isEmpty()) return 0
+
+        loadJob?.cancel()
+        loadJob = null
+        loadGeneration += 1
+        _isRefreshing.value = false
+
+        val clearedConversations = currentState.conversations.map {
+            if (it.hasUnread || it.isAtMentioned) it.copy(unreadMessage = 0, at = 0) else it
+        }
+        _uiState.update { state ->
+            if (state is ConversationUiState.Success) {
+                state.copy(conversations = clearedConversations)
+            } else {
+                state
+            }
+        }
+        syncConversationCache()
+
+        viewModelScope.launch {
+            unreadTargets.forEach { conv ->
+                LocalCache.clearUnread(accountId, conv.chatId, conv.chatType)
+                runCatching { repository.dismissNotification(token, conv.chatId) }
+            }
+        }
+        return unreadTargets.size
+    }
+
     private fun conversationToSticky(conversation: ConversationItem): StickyItem =
         StickyItem(
             id = 0,

@@ -23,11 +23,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
  * 全局音乐播放引擎（基于 Media3 ExoPlayer）：
- * 支持跨页面持续播放、自动携带平台 Referer/UA、同步逐行歌词高亮、悬浮播放器与悬浮歌词联动。
+ * - 单调递增 playRequestToken + 切歌立即清空旧音轨，彻底根除“显示歌曲与实际播放音频不一致”；
+ * - 支持实时音质切换并自动回到当前进度继续播放；
+ * - 管理悬浮小窗三态（迷你小窗 / 贴边隐藏 / 展开悬浮窗）与悬浮歌词联动。
  */
 object MusicPlayerController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -37,9 +40,12 @@ object MusicPlayerController {
 
     private var appContext: Context? = null
     private var exoPlayer: ExoPlayer? = null
+    private var currentPlayerReferer: String? = null
+    private var loadedTrackKey: String? = null
     private var progressJob: Job? = null
     private var loadJob: Job? = null
     private var prefsInitialized = false
+    private val playRequestToken = AtomicLong(0L)
 
     fun ensureInitialized(context: Context) {
         val ctx = context.applicationContext
@@ -57,16 +63,22 @@ object MusicPlayerController {
                     _state.update { it.copy(floatingLyricsLocked = locked) }
                 }
             }
+            scope.launch {
+                storage.preferredQualityFlow.collect { quality ->
+                    _state.update { it.copy(preferredQuality = quality) }
+                }
+            }
         }
     }
 
     @OptIn(UnstableApi::class)
     private fun getOrCreatePlayer(context: Context, referer: String): ExoPlayer {
         val existing = exoPlayer
-        if (existing != null && referer.isBlank()) return existing
+        if (existing != null && currentPlayerReferer == referer) return existing
         if (existing != null) {
             existing.release()
             exoPlayer = null
+            loadedTrackKey = null
         }
         val headers = buildMap {
             put(
@@ -82,6 +94,7 @@ object MusicPlayerController {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        currentPlayerReferer = referer
         return ExoPlayer.Builder(context.applicationContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setAudioAttributes(audioAttrs, true)
@@ -90,11 +103,13 @@ object MusicPlayerController {
             .also { player ->
                 player.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (loadedTrackKey != _state.value.currentTrack?.uniqueKey) return
                         _state.update { it.copy(isPlaying = isPlaying) }
                         if (isPlaying) startProgressTicker() else stopProgressTicker()
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (loadedTrackKey != _state.value.currentTrack?.uniqueKey) return
                         when (playbackState) {
                             Player.STATE_READY -> {
                                 val dur = player.duration.takeIf { it > 0L }
@@ -114,11 +129,12 @@ object MusicPlayerController {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        if (loadedTrackKey != _state.value.currentTrack?.uniqueKey) return
                         _state.update {
                             it.copy(
                                 isLoading = false,
                                 isPlaying = false,
-                                errorMessage = "播放出错，可尝试切换下一首或换源"
+                                errorMessage = "播放出错，可尝试切换音质或下一首"
                             )
                         }
                     }
@@ -127,7 +143,13 @@ object MusicPlayerController {
             }
     }
 
-    fun playTrack(context: Context, track: MusicTrack, queue: List<MusicTrack> = emptyList()) {
+    fun playTrack(
+        context: Context,
+        track: MusicTrack,
+        queue: List<MusicTrack> = emptyList(),
+        seekToPositionMs: Long = 0L,
+        qualityOverride: MusicQuality? = null
+    ) {
         ensureInitialized(context)
         val ctx = context.applicationContext
         val effectiveQueue = if (queue.isNotEmpty()) queue else {
@@ -135,61 +157,133 @@ object MusicPlayerController {
             if (cur.any { it.uniqueKey == track.uniqueKey }) cur else listOf(track) + cur.take(49)
         }
         val idx = effectiveQueue.indexOfFirst { it.uniqueKey == track.uniqueKey }.coerceAtLeast(0)
+        val requestToken = playRequestToken.incrementAndGet()
 
-        _state.update {
-            it.copy(
-                currentTrack = track,
+        // 切歌瞬间立即停止并清空旧音轨，彻底防止“旧歌继续响、界面已变新歌”
+        loadJob?.cancel()
+        stopProgressTicker()
+        exoPlayer?.let { player ->
+            player.playWhenReady = false
+            player.stop()
+            player.clearMediaItems()
+        }
+        loadedTrackKey = null
+
+        val cleanTrack = track.copy(streamUrl = "")
+        val keepExistingLyrics = _state.value.currentTrack?.uniqueKey == track.uniqueKey &&
+            _state.value.lyrics.isNotEmpty()
+
+        _state.update { st ->
+            st.copy(
+                currentTrack = cleanTrack,
                 queue = effectiveQueue,
                 currentIndex = idx,
                 isLoading = true,
                 isPlaying = false,
-                positionMs = 0L,
+                positionMs = seekToPositionMs,
                 durationMs = track.durationMs,
-                lyrics = emptyList(),
-                activeLyricIndex = -1,
+                actualQualityLabel = "",
+                resolvedSourceName = "",
+                lyrics = if (keepExistingLyrics) st.lyrics else emptyList(),
+                activeLyricIndex = if (keepExistingLyrics) st.activeLyricIndex else -1,
                 floatingPlayerVisible = true,
+                floatingWindowMode = if (!st.floatingPlayerVisible) {
+                    FloatingMusicWindowMode.MINI
+                } else {
+                    st.floatingWindowMode
+                },
                 errorMessage = null
             )
         }
 
-        loadJob?.cancel()
         loadJob = scope.launch {
-            // 并行加载歌词
-            launch {
-                val parsedLyrics = runCatching { MusicSourceRepository.fetchLyrics(ctx, track) }
-                    .getOrDefault(emptyList())
-                if (_state.value.currentTrack?.uniqueKey == track.uniqueKey) {
-                    _state.update { it.copy(lyrics = parsedLyrics) }
+            // 并行加载歌词（仅在切新歌时加载）
+            if (!keepExistingLyrics) {
+                launch {
+                    val parsedLyrics = runCatching { MusicSourceRepository.fetchLyrics(ctx, cleanTrack) }
+                        .getOrDefault(emptyList())
+                    if (playRequestToken.get() == requestToken &&
+                        _state.value.currentTrack?.uniqueKey == cleanTrack.uniqueKey
+                    ) {
+                        _state.update { it.copy(lyrics = parsedLyrics) }
+                    }
                 }
             }
 
-            val resolved = MusicSourceRepository.resolvePlayableStream(ctx, track)
-            if (_state.value.currentTrack?.uniqueKey != track.uniqueKey) return@launch
+            val quality = qualityOverride ?: _state.value.preferredQuality
+            val resolved = MusicSourceRepository.resolvePlayableStream(ctx, cleanTrack, quality)
+            if (playRequestToken.get() != requestToken ||
+                _state.value.currentTrack?.uniqueKey != cleanTrack.uniqueKey
+            ) {
+                return@launch
+            }
             if (resolved == null) {
+                loadedTrackKey = null
                 _state.update {
                     it.copy(
                         isLoading = false,
                         isPlaying = false,
-                        errorMessage = "暂未获取到《${track.title}》的可播音频源"
+                        errorMessage = "未找到《${cleanTrack.title}》匹配的完整音源"
                     )
                 }
                 return@launch
             }
-            val (streamUrl, referer) = resolved
+
+            val referer = resolved.referer.orEmpty()
             val player = getOrCreatePlayer(ctx, referer)
-            player.setMediaItem(MediaItem.fromUri(Uri.parse(streamUrl)))
+            if (playRequestToken.get() != requestToken) return@launch
+
+            loadedTrackKey = cleanTrack.uniqueKey
+            player.setMediaItem(MediaItem.fromUri(Uri.parse(resolved.url)))
             player.prepare()
+            if (seekToPositionMs > 0L) {
+                player.seekTo(seekToPositionMs)
+            }
             player.playWhenReady = true
+
             _state.update {
                 it.copy(
-                    currentTrack = track.copy(streamUrl = streamUrl, referer = referer)
+                    currentTrack = cleanTrack.copy(streamUrl = resolved.url, referer = referer),
+                    actualQualityLabel = resolved.actualQualityLabel.ifBlank { quality.shortLabel },
+                    resolvedSourceName = resolved.sourcePlatform?.shortName ?: cleanTrack.platform.shortName,
+                    errorMessage = null
                 )
             }
         }
     }
 
+    /** 切换偏好音质；若当前有播放曲目，立即按新音质无缝重载并回到原进度 */
+    fun setAudioQuality(context: Context, quality: MusicQuality) {
+        ensureInitialized(context)
+        val ctx = context.applicationContext
+        val previous = _state.value.preferredQuality
+        _state.update { it.copy(preferredQuality = quality) }
+        scope.launch {
+            MusicAccountStorage.getInstance(ctx).setPreferredQuality(quality)
+        }
+        val activeTrack = _state.value.currentTrack
+        if (activeTrack != null && previous != quality) {
+            val resumePos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _state.value.positionMs
+            playTrack(
+                context = ctx,
+                track = activeTrack,
+                queue = _state.value.queue,
+                seekToPositionMs = resumePos,
+                qualityOverride = quality
+            )
+        }
+    }
+
     fun togglePlayPause() {
-        val player = exoPlayer ?: return
+        val st = _state.value
+        val currentTrack = st.currentTrack ?: return
+        val player = exoPlayer
+        // 若播放器尚未加载当前显示曲目（例如上次解析失败），重新按当前曲目拉流，杜绝播放错歌
+        if (player == null || loadedTrackKey != currentTrack.uniqueKey) {
+            val ctx = appContext ?: return
+            playTrack(ctx, currentTrack, st.queue, seekToPositionMs = st.positionMs)
+            return
+        }
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -202,6 +296,7 @@ object MusicPlayerController {
 
     fun seekTo(positionMs: Long) {
         val player = exoPlayer ?: return
+        if (loadedTrackKey != _state.value.currentTrack?.uniqueKey) return
         val clamped = positionMs.coerceAtLeast(0L)
         player.seekTo(clamped)
         updatePositionAndLyric(clamped)
@@ -238,7 +333,20 @@ object MusicPlayerController {
     }
 
     fun setFloatingPlayerVisible(visible: Boolean) {
-        _state.update { it.copy(floatingPlayerVisible = visible) }
+        _state.update {
+            it.copy(
+                floatingPlayerVisible = visible,
+                floatingWindowMode = if (visible && it.floatingWindowMode == FloatingMusicWindowMode.EDGE_DOCKED) {
+                    FloatingMusicWindowMode.MINI
+                } else {
+                    it.floatingWindowMode
+                }
+            )
+        }
+    }
+
+    fun setFloatingWindowMode(mode: FloatingMusicWindowMode) {
+        _state.update { it.copy(floatingWindowMode = mode, floatingPlayerVisible = true) }
     }
 
     fun toggleFloatingLyrics(context: Context) {
@@ -258,10 +366,21 @@ object MusicPlayerController {
     }
 
     fun stopAndHide() {
+        playRequestToken.incrementAndGet()
         loadJob?.cancel()
         stopProgressTicker()
-        exoPlayer?.pause()
-        _state.update { it.copy(isPlaying = false, floatingPlayerVisible = false) }
+        exoPlayer?.let {
+            it.playWhenReady = false
+            it.pause()
+        }
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isLoading = false,
+                floatingPlayerVisible = false,
+                floatingWindowMode = FloatingMusicWindowMode.MINI
+            )
+        }
     }
 
     private fun handleTrackEnded() {
@@ -281,6 +400,7 @@ object MusicPlayerController {
         progressJob = scope.launch {
             while (isActive) {
                 val player = exoPlayer ?: break
+                if (loadedTrackKey != _state.value.currentTrack?.uniqueKey) break
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 updatePositionAndLyric(pos)
                 delay(220L)

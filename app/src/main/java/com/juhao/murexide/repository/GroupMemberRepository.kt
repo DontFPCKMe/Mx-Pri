@@ -426,7 +426,12 @@ class GroupRepository {
         postGroupJsonWithFallback(
             token = token,
             body = body,
-            paths = listOf("/v1/group/edit-auto-delete-message", "/v1/group/auto-delete-message"),
+            paths = listOf(
+                "/v1/group/edit-auto-delete-message",
+                "/v1/group/auto-delete-message",
+                "/v1/group/edit-auto-delete",
+                "/v1/group/auto-delete"
+            ),
             fallbackError = "设置自动销毁失败"
         )
     }
@@ -491,7 +496,14 @@ class GroupRepository {
         postGroupJsonWithFallback(
             token = token,
             body = body,
-            paths = listOf("/v1/group/dismiss-group", "/v1/group/dissolve-group", "/v1/group/delete-group"),
+            paths = listOf(
+                "/v1/group/dismiss-group",
+                "/v1/group/dismiss",
+                "/v1/group/dissolve-group",
+                "/v1/group/disband-group",
+                "/v1/group/disband",
+                "/v1/group/delete-group"
+            ),
             fallbackError = "解散群聊失败"
         )
     }
@@ -665,18 +677,19 @@ class GroupRepository {
         fallbackError: String
     ): Result<Unit> {
         var lastError: Exception? = null
+        var sawOnlyUnsupported = true
         for (path in paths) {
             try {
                 val request = Request.Builder()
                     .url("$baseUrl$path")
-                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("token", token)
                     .build()
                 client.newCall(request).execute().use { response ->
                     if (response.code == 404 || response.code == 405) {
-                        lastError = Exception("HTTP ${response.code}")
                         return@use
                     }
+                    sawOnlyUnsupported = false
                     if (!response.isSuccessful) {
                         lastError = Exception("HTTP error: ${response.code}")
                         return@use
@@ -689,10 +702,15 @@ class GroupRepository {
                     }
                 }
             } catch (e: Exception) {
+                sawOnlyUnsupported = false
                 lastError = e
             }
         }
-        return Result.failure(lastError ?: Exception(fallbackError))
+        return if (sawOnlyUnsupported && lastError == null) {
+            Result.failure(Exception("服务端暂未开放该功能接口"))
+        } else {
+            Result.failure(lastError ?: Exception(fallbackError))
+        }
     }
 }
 

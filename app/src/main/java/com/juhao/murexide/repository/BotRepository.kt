@@ -295,8 +295,22 @@ class BotRepository(
         }).map { }
     }
 
-    /** 设置机器人是否自动同意进群（/v1/bot/edit-always-agree）。 */
+    /** 设置机器人是否自动同意进群（优先 1.6.46 /v1/bot/edit-bot Protobuf，回退 JSON 路由）。 */
     suspend fun setAlwaysAgree(token: String, botId: String, alwaysAgree: Boolean): Result<Unit> {
+        val bot = getMyBot(token, botId).getOrNull()
+        if (bot != null) {
+            val protoResult = editBot(
+                token = token,
+                botId = botId,
+                nickname = bot.nickname,
+                introduction = bot.introduction,
+                avatarUrl = bot.avatarUrl,
+                isPrivate = bot.isPrivate,
+                alwaysAgree = alwaysAgree,
+                groupLimit = bot.groupLimit
+            )
+            if (protoResult.isSuccess) return protoResult
+        }
         val body = buildJsonObject {
             put("botId", botId)
             put("id", botId)
@@ -310,8 +324,22 @@ class BotRepository(
         )
     }
 
-    /** 设置机器人是否限制被邀请进群（/v1/bot/edit-group-limit）。 */
+    /** 设置机器人是否限制被邀请进群（优先 1.6.46 /v1/bot/edit-bot Protobuf，回退 JSON 路由）。 */
     suspend fun setGroupLimit(token: String, botId: String, groupLimit: Boolean): Result<Unit> {
+        val bot = getMyBot(token, botId).getOrNull()
+        if (bot != null) {
+            val protoResult = editBot(
+                token = token,
+                botId = botId,
+                nickname = bot.nickname,
+                introduction = bot.introduction,
+                avatarUrl = bot.avatarUrl,
+                isPrivate = bot.isPrivate,
+                alwaysAgree = bot.alwaysAgree,
+                groupLimit = groupLimit
+            )
+            if (protoResult.isSuccess) return protoResult
+        }
         val body = buildJsonObject {
             put("botId", botId)
             put("id", botId)

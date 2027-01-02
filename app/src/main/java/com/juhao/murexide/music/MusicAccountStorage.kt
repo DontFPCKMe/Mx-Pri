@@ -32,6 +32,7 @@ class MusicAccountStorage private constructor(private val appContext: Context) {
         private val KEY_FLOATING_LYRICS = booleanPreferencesKey("music_floating_lyrics_enabled")
         private val KEY_FLOATING_LYRICS_LOCKED = booleanPreferencesKey("music_floating_lyrics_locked")
         private val KEY_CUSTOM_SOURCE_URL = stringPreferencesKey("music_custom_source_url")
+        private val KEY_PREFERRED_QUALITY = stringPreferencesKey("music_preferred_quality")
     }
 
     private val json = Json {
@@ -64,6 +65,12 @@ class MusicAccountStorage private constructor(private val appContext: Context) {
     val customSourceUrlFlow: Flow<String> = appContext.musicDataStore.data.map { prefs ->
         prefs[KEY_CUSTOM_SOURCE_URL].orEmpty()
     }
+
+    val preferredQualityFlow: Flow<MusicQuality> = appContext.musicDataStore.data.map { prefs ->
+        MusicQuality.fromId(prefs[KEY_PREFERRED_QUALITY])
+    }
+
+    suspend fun getPreferredQuality(): MusicQuality = preferredQualityFlow.first()
 
     suspend fun getSession(platform: MusicPlatform): MusicAccountSession? {
         return sessionsFlow.first()[platform.id]
@@ -126,5 +133,9 @@ class MusicAccountStorage private constructor(private val appContext: Context) {
 
     suspend fun setCustomSourceUrl(url: String) {
         appContext.musicDataStore.edit { it[KEY_CUSTOM_SOURCE_URL] = url.trim() }
+    }
+
+    suspend fun setPreferredQuality(quality: MusicQuality) {
+        appContext.musicDataStore.edit { it[KEY_PREFERRED_QUALITY] = quality.id }
     }
 }

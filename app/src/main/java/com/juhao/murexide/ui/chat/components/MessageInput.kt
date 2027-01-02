@@ -705,52 +705,49 @@ private fun InputFormatSelectorPill(
     val isRichFormat = sendType != "text"
 
     Box {
-        Surface(
+        IconButton(
             onClick = { expanded = true },
-            shape = CircleShape,
-            color = if (isRichFormat) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-            },
-            border = if (isRichFormat) {
-                null
-            } else {
-                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            },
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("message_input_format_selector")
+            modifier = Modifier.testTag("message_input_format_selector")
         ) {
             val contentTint = if (isRichFormat) {
                 MaterialTheme.colorScheme.onSecondaryContainer
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             }
-            Row(
+            Surface(
+                shape = CircleShape,
+                color = if (isRichFormat) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                },
+                border = if (isRichFormat) {
+                    null
+                } else {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                },
                 modifier = Modifier
-                    .heightIn(min = 34.dp)
-                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(34.dp)
+                    .semantics {
+                        contentDescription = "切换消息格式，当前：${activeMeta.menuLabel}"
+                    }
             ) {
-                FormatOptionIcon(
-                    type = activeMeta.type,
-                    tint = contentTint,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = activeMeta.shortBadge,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = contentTint,
-                    maxLines = 1
-                )
-                Icon(
-                    imageVector = AppIcons.ExpandMore,
-                    contentDescription = "切换消息格式",
-                    tint = contentTint.copy(alpha = 0.8f),
-                    modifier = Modifier.size(16.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    AnimatedContent(
+                        targetState = activeMeta.type,
+                        transitionSpec = {
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150)))
+                                .togetherWith(fadeOut(tween(120)) + scaleOut(targetScale = 0.82f, animationSpec = tween(120)))
+                        },
+                        label = "input_format_icon"
+                    ) { formatType ->
+                        FormatOptionIcon(
+                            type = formatType,
+                            tint = contentTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 

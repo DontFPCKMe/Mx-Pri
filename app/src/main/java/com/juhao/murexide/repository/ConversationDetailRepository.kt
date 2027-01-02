@@ -193,6 +193,14 @@ class ConversationDetailRepository(
                             }.getOrDefault(emptyList())
                         }
                         .orEmpty()
+                    val localRemark = LocalCache.currentAccountId()?.let { accountId ->
+                        LocalCache.getFriendRemark(accountId, chatId)
+                    }
+                    val serverRemarkName = d?.remark_info?.remark_name?.takeIf { it.isNotBlank() }
+                    val serverRemarkPhone = d?.remark_info?.phone_number?.takeIf { it.isNotBlank() }
+                    val effectiveRemarkName = serverRemarkName ?: localRemark?.remarkName?.takeIf { it.isNotBlank() }
+                    val effectiveRemarkPhone = serverRemarkPhone ?: localRemark?.phoneNumber?.takeIf { it.isNotBlank() }
+                    val effectiveExtraRemarks = parsedExtraRemarks.ifEmpty { localRemark?.extraRemarks.orEmpty() }
                     Result.success(
                         ConversationDetail(
                             chatId = chatId,
@@ -215,9 +223,9 @@ class ConversationDetailRepository(
                             city = d?.profile_info?.city?.takeIf { it.isNotBlank() },
                             district = d?.profile_info?.district?.takeIf { it.isNotBlank() },
                             address = d?.profile_info?.address?.takeIf { it.isNotBlank() },
-                            remarkName = d?.remark_info?.remark_name?.takeIf { it.isNotBlank() },
-                            remarkPhone = d?.remark_info?.phone_number?.takeIf { it.isNotBlank() },
-                            extraRemarks = parsedExtraRemarks,
+                            remarkName = effectiveRemarkName,
+                            remarkPhone = effectiveRemarkPhone,
+                            extraRemarks = effectiveExtraRemarks,
                             medals = d?.medal?.map { m ->
                                 UserMedal(
                                     id = m.id,
