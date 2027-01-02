@@ -126,7 +126,28 @@ fun SettingsScreen(
                 11 -> FontControl(highlightId, contentPadding = padding)
                 12 -> TextDisplayControl(highlightId, contentPadding = padding)
                 13 -> SpeechToTextControl(highlightId, contentPadding = padding)
-                14 -> BuiltInBrowserControl(highlightId, contentPadding = padding)
+                14 -> BuiltInBrowserHubControl(
+                    highlightId = highlightId,
+                    contentPadding = padding,
+                    onOpenSubPage = { targetPage ->
+                        context.startActivity(
+                            Intent(context, SettingsActivity::class.java).putExtra("page", targetPage)
+                        )
+                    }
+                )
+                15 -> BrowserGeneralControl(highlightId, contentPadding = padding)
+                16 -> BrowserPrivacyControl(highlightId, contentPadding = padding)
+                17 -> BrowserAdBlockControl(highlightId, contentPadding = padding)
+                18 -> BrowserUserScriptsControl(
+                    highlightId = highlightId,
+                    contentPadding = padding,
+                    onOpenStore = {
+                        context.startActivity(
+                            Intent(context, SettingsActivity::class.java).putExtra("page", 19)
+                        )
+                    }
+                )
+                19 -> UserScriptStoreControl(contentPadding = padding)
                 2 -> BubbleControl(highlightId, contentPadding = padding)
                 3 -> ActionControl(highlightId, contentPadding = padding)
                 4 -> UpdateControl(highlightId, contentPadding = padding)
@@ -362,7 +383,7 @@ private fun SettingsHomeScreen(
                 SettingsItem(
                     icon = AppIcons.Explore,
                     title = "内置浏览器",
-                    subtitle = "常规选项、AdGuard 广告拦截与油猴脚本",
+                    subtitle = "常规、隐私、广告拦截与油猴脚本商店",
                     isTop = false,
                     isBottom = false,
                     onClick = { onOpenPage(14) }

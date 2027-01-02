@@ -19,12 +19,20 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.juhao.murexide"
+        applicationId = "juhao.tr.murexidex"
         minSdk = 24
         targetSdk = 37
         versionCode = 4
         val baseVersionName = "1.0.3"
         versionName = providers.gradleProperty("customVersion").orElse(baseVersionName).get()
+        val updateRepo = providers.gradleProperty("updateRepo")
+            .orElse(providers.environmentVariable("GITHUB_REPOSITORY"))
+            .orElse("TunRat/mx-pri")
+            .get()
+            .trim()
+            .ifBlank { "TunRat/mx-pri" }
+        val escapedUpdateRepo = updateRepo.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "UPDATE_REPO", "\"$escapedUpdateRepo\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -57,6 +65,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     externalNativeBuild {
