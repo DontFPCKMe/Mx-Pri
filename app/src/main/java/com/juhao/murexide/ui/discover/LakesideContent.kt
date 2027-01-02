@@ -2,6 +2,25 @@ package com.juhao.murexide.ui.discover
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -76,6 +96,7 @@ import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.utils.BrowserLauncher
 import com.juhao.murexide.utils.UrlSchemeHandler
 import com.juhao.murexide.utils.isYunhuImageUrl
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -176,11 +197,28 @@ fun LakesideTabContent(
                             placeholder = { Text("搜索湖畔内容") },
                             singleLine = true,
                             trailingIcon = {
-                                IconButton(
-                                    onClick = { scope.launch { loadFeed(refresh = true) } },
-                                    modifier = Modifier.testTag("lakeside_search_button")
-                                ) {
-                                    Icon(AppIcons.Search, contentDescription = "搜索")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AnimatedVisibility(
+                                        visible = keyword.isNotEmpty(),
+                                        enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
+                                        exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.8f)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                keyword = ""
+                                                scope.launch { loadFeed(refresh = true) }
+                                            },
+                                            modifier = Modifier.testTag("lakeside_search_clear_button")
+                                        ) {
+                                            Icon(AppIcons.Close, contentDescription = "清除搜索")
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { scope.launch { loadFeed(refresh = true) } },
+                                        modifier = Modifier.testTag("lakeside_search_button")
+                                    ) {
+                                        Icon(AppIcons.Search, contentDescription = "搜索")
+                                    }
                                 }
                             },
                             modifier = Modifier
@@ -217,7 +255,12 @@ fun LakesideTabContent(
                             modifier = Modifier.testTag("lakeside_blacklist_button")
                         ) { Text("屏蔽名单") }
                     }
-                    if (selectedTab == 0) {
+                    AnimatedVisibility(
+                        visible = selectedTab == 0,
+                        enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) +
+                            fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -243,7 +286,8 @@ fun LakesideTabContent(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(260.dp),
+                                .height(260.dp)
+                                .animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(160)),
                             contentAlignment = Alignment.Center
                         ) { AppLoadingIndicator() }
                     }
@@ -254,7 +298,8 @@ fun LakesideTabContent(
                         EmptyPlaceholder(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 48.dp),
+                                .padding(vertical = 48.dp)
+                                .animateItem(fadeInSpec = tween(220), fadeOutSpec = tween(160)),
                             icon = AppIcons.Warning,
                             title = "加载失败",
                             subtitle = error,
@@ -270,7 +315,8 @@ fun LakesideTabContent(
                         EmptyPlaceholder(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 48.dp),
+                                .padding(vertical = 48.dp)
+                                .animateItem(fadeInSpec = tween(220), fadeOutSpec = tween(160)),
                             icon = AppIcons.Explore,
                             title = "暂无湖畔内容",
                             subtitle = "点击上方「发布」推荐你的群聊、分区、文章或产品"
@@ -279,9 +325,15 @@ fun LakesideTabContent(
                 }
 
                 else -> {
-                    itemsIndexed(cards, key = { i, c -> "lk_${selectedTab}_${c.id}_$i" }) { _, card ->
+                    itemsIndexed(cards, key = { i, c -> "lk_${selectedTab}_${c.id}_$i" }) { index, card ->
                         LakesideCardItem(
                             card = card,
+                            staggerIndex = index,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(220),
+                                fadeOutSpec = tween(180),
+                                placementSpec = spring(dampingRatio = 0.84f, stiffness = 360f)
+                            ),
                             onClick = {
                                 selectedCard = card
                                 if (card.id.isNotBlank()) {
@@ -299,14 +351,34 @@ fun LakesideTabContent(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
+                                    .padding(vertical = 12.dp)
+                                    .animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(160)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 OutlinedButton(
                                     enabled = !isLoadingMore,
-                                    onClick = { scope.launch { loadFeed(loadMore = true) } }
+                                    onClick = { scope.launch { loadFeed(loadMore = true) } },
+                                    modifier = Modifier.animateContentSize(
+                                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 400f)
+                                    )
                                 ) {
-                                    Text(if (isLoadingMore) "加载中..." else "加载更多")
+                                    AnimatedContent(
+                                        targetState = isLoadingMore,
+                                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                                        label = "lakeside_load_more_btn"
+                                    ) { loadingMore ->
+                                        if (loadingMore) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                AppLoadingIndicator(Modifier.size(16.dp))
+                                                Text("加载中...")
+                                            }
+                                        } else {
+                                            Text("加载更多")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -408,17 +480,45 @@ fun LakesideTabContent(
 @Composable
 private fun LakesideCardItem(
     card: LakesideCard,
+    staggerIndex: Int,
     onClick: () -> Unit,
-    onOpenBoard: (Int) -> Unit
+    onOpenBoard: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+        label = "lakeside_card_press_scale"
+    )
+    val enterProgress = remember(card.id) { Animatable(0f) }
+    LaunchedEffect(card.id) {
+        val delayMs = (staggerIndex.coerceAtMost(5) * 32L)
+        if (delayMs > 0L) delay(delayMs)
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
+        )
+    }
+
     Card(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
+            .graphicsLayer {
+                val p = enterProgress.value.coerceIn(0f, 1f)
+                val combinedScale = (0.95f + 0.05f * p) * pressScale
+                scaleX = combinedScale
+                scaleY = combinedScale
+                translationY = (1f - p) * 18.dp.toPx()
+                alpha = p
+            }
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (card.bannerUrl.isNotBlank() && card.coverMode != 2) {
@@ -533,6 +633,7 @@ private fun LakesideDetailSheet(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f))
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -696,28 +797,52 @@ private fun LakesideMineSheet(
             selectedTabIndex = selectedTab,
             onTabSelected = { selectedTab = it }
         )
-        if (isLoading) {
-            Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
-                AppLoadingIndicator()
-            }
-        } else if (items.isEmpty()) {
-            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                Text("暂无内容", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f, fill = false),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(items, key = { i, c -> "mine_${selectedTab}_${c.id}_$i" }) { idx, card ->
-                    SettingsGroupSurface(isTop = idx == 0, isBottom = idx == items.lastIndex) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+        AnimatedContent(
+            targetState = Triple(selectedTab, isLoading, items.isEmpty()),
+            transitionSpec = {
+                val forward = targetState.first >= initialState.first
+                if (targetState.first != initialState.first) {
+                    val enterOffset: (Int) -> Int = { w -> if (forward) w / 6 else -w / 6 }
+                    val exitOffset: (Int) -> Int = { w -> if (forward) -w / 8 else w / 8 }
+                    (slideInHorizontally(tween(220, easing = FastOutSlowInEasing), enterOffset) +
+                        fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing), exitOffset) +
+                            fadeOut(tween(150)))
+                } else {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                }
+            },
+            label = "lakeside_mine_content"
+        ) { (_, loading, empty) ->
+            if (loading) {
+                Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    AppLoadingIndicator()
+                }
+            } else if (empty) {
+                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                    Text("暂无内容", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(items, key = { i, c -> "mine_${selectedTab}_${c.id}_$i" }) { idx, card ->
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                fadeOutSpec = tween(180),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                            )
                         ) {
+                            SettingsGroupSurface(isTop = idx == 0, isBottom = idx == items.lastIndex) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -806,6 +931,8 @@ private fun LakesideMineSheet(
                                     ) { Text("删除草稿", color = MaterialTheme.colorScheme.error) }
                                 }
                             }
+                                }
+                            }
                         }
                     }
                 }
@@ -863,6 +990,7 @@ private fun LakesideComposeSheet(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f))
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -877,35 +1005,56 @@ private fun LakesideComposeSheet(
             onTabSelected = { type = it + 1 }
         )
 
-        if (type in 1..3) {
-            if (isLoadingSources) {
-                Text("正在加载可选来源...", style = MaterialTheme.typography.bodySmall)
-            } else if (sourceOptions.isNotEmpty()) {
-                Text("选择来源：", style = MaterialTheme.typography.labelMedium)
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(sourceOptions, key = { "${it.type}_${it.id}" }) { opt ->
-                        FilterChip(
-                            selected = sourceId == opt.id,
-                            onClick = {
-                                sourceId = opt.id
-                                if (caption.isBlank() && opt.subtitle.isNotBlank()) {
-                                    caption = opt.subtitle.take(80)
+        AnimatedContent(
+            targetState = type in 1..3,
+            transitionSpec = {
+                (fadeIn(tween(200)) + expandVertically(spring(dampingRatio = 0.88f, stiffness = 400f))) togetherWith
+                    (fadeOut(tween(150)) + shrinkVertically(tween(160)))
+            },
+            label = "lakeside_compose_mode"
+        ) { isSourceType ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isSourceType) {
+                    AnimatedVisibility(
+                        visible = isLoadingSources || sourceOptions.isNotEmpty(),
+                        enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(130))
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isLoadingSources) {
+                                Text("正在加载可选来源...", style = MaterialTheme.typography.bodySmall)
+                            } else if (sourceOptions.isNotEmpty()) {
+                                Text("选择来源：", style = MaterialTheme.typography.labelMedium)
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(sourceOptions, key = { "${it.type}_${it.id}" }) { opt ->
+                                        FilterChip(
+                                            selected = sourceId == opt.id,
+                                            onClick = {
+                                                sourceId = opt.id
+                                                if (caption.isBlank() && opt.subtitle.isNotBlank()) {
+                                                    caption = opt.subtitle.take(80)
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = opt.name,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
                                 }
-                            },
-                            label = {
-                                Text(
-                                    text = opt.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
-                        )
+                        }
                     }
-                }
-            }
             OutlinedTextField(
                 value = sourceId,
                 onValueChange = { sourceId = it },
@@ -1004,6 +1153,8 @@ private fun LakesideComposeSheet(
                 )
             }
         }
+            }
+        }
 
         val buildInput = {
             LakesidePublishInput(
@@ -1095,43 +1246,55 @@ private fun LakesideBlacklistDialog(
         onDismissRequest = onDismiss,
         title = { Text("湖畔已屏蔽发布者") },
         text = {
-            if (isLoading) {
-                Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
-                    AppLoadingIndicator()
-                }
-            } else if (list.isEmpty()) {
-                Text("暂无已屏蔽的湖畔发布者", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(list, key = { it.publisherId }) { user ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Avatar(url = user.avatarUrl, size = 36.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = user.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        repository.unblockPublisher(token, user.publisherId)
-                                            .onSuccess {
-                                                list = list.filterNot { it.publisherId == user.publisherId }
-                                                Toast.makeText(context, "已取消屏蔽", Toast.LENGTH_SHORT).show()
-                                            }
-                                            .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+            AnimatedContent(
+                targetState = Pair(isLoading, list.isEmpty()),
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "lakeside_blacklist_state"
+            ) { (loading, empty) ->
+                if (loading) {
+                    Box(Modifier.fillMaxWidth().height(100.dp), contentAlignment = Alignment.Center) {
+                        AppLoadingIndicator()
+                    }
+                } else if (empty) {
+                    Text("暂无已屏蔽的湖畔发布者", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(list, key = { it.publisherId }) { user ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = tween(180),
+                                        fadeOutSpec = tween(160),
+                                        placementSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Avatar(url = user.avatarUrl, size = 36.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = user.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            repository.unblockPublisher(token, user.publisherId)
+                                                .onSuccess {
+                                                    list = list.filterNot { it.publisherId == user.publisherId }
+                                                    Toast.makeText(context, "已取消屏蔽", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .onFailure { Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show() }
+                                        }
                                     }
-                                }
-                            ) { Text("解除") }
+                                ) { Text("解除") }
+                            }
                         }
                     }
                 }
@@ -1206,6 +1369,7 @@ private fun openLakesideTarget(context: Context, card: LakesideCard) {
 private fun lakesideImageRequest(context: Context, url: String): ImageRequest {
     return ImageRequest.Builder(context)
         .data(url)
+        .crossfade(260)
         .apply {
             if (isYunhuImageUrl(url)) {
                 setHeader("Referer", "https://myapp.jwznb.com")

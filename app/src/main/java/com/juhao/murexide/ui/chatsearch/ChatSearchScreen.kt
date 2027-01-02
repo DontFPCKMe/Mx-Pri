@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -173,10 +174,19 @@ fun ChatSearchScreen(
             ) {
                 AutoMirroredIcon(AppIcons.ArrowBack, contentDescription = "返回")
             }
-        },
-        extraContent = {
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+        ) {
+            // Fixed search & filter header strictly above the results viewport to prevent overlap
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(top = 4.dp)
             ) {
                 AppSearchBar(
                     query = state.keyword,
@@ -305,133 +315,143 @@ fun ChatSearchScreen(
                         )
                     }
                 }
-            }
-        }
-    ) { padding ->
-        when {
-            !state.hasActiveQueryOrFilter -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    SearchGuidanceEmptyState(
-                        isGroupChat = chatType == 2,
-                        onSelectFileFilter = { viewModel.setCategory(SearchCategoryFilter.FILE) },
-                        onSelectMediaFilter = { viewModel.setCategory(SearchCategoryFilter.MEDIA) },
-                        onOpenTimeFilter = { showTimeSheet = true },
-                        onOpenSenderFilter = { showSenderSheet = true }
-                    )
-                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
             }
 
-            state.isLoading && state.results.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CenterLoading(scannedCount = state.scannedMessageCount)
-                }
-            }
-
-            state.error != null && state.results.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CenterError(
-                        message = state.error ?: "搜索失败",
-                        onRetry = viewModel::retry
-                    )
-                }
-            }
-
-            state.results.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmptySearchResultState(
-                        scannedCount = state.scannedMessageCount,
-                        isScanningHistory = state.isScanningHistory,
-                        hasMore = state.hasMore,
-                        hasFilters = hasNonKeywordFilter,
-                        onScanDeeper = viewModel::loadMore,
-                        onResetFilters = viewModel::clearAllFilters
-                    )
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("chat_search_results_list"),
-                    contentPadding = PaddingValues(
-                        top = padding.calculateTopPadding() + 4.dp,
-                        bottom = padding.calculateBottomPadding() + 24.dp,
-                        start = 12.dp,
-                        end = 12.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item(key = "__search_summary_header__") {
-                        SearchSummaryHeader(
-                            resultCount = state.results.size,
-                            scannedCount = state.scannedMessageCount,
-                            isScanningHistory = state.isScanningHistory
-                        )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                when {
+                    !state.hasActiveQueryOrFilter -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = padding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SearchGuidanceEmptyState(
+                                isGroupChat = chatType == 2,
+                                onSelectFileFilter = { viewModel.setCategory(SearchCategoryFilter.FILE) },
+                                onSelectMediaFilter = { viewModel.setCategory(SearchCategoryFilter.MEDIA) },
+                                onOpenTimeFilter = { showTimeSheet = true },
+                                onOpenSenderFilter = { showSenderSheet = true }
+                            )
+                        }
                     }
 
-                    items(state.results, key = { it.msgId }) { message ->
-                        SearchResultCard(
-                            message = message,
-                            keyword = state.keyword,
-                            codeHighlightEnabled = codeHighlightEnabled,
-                            isDarkTheme = isDarkTheme,
-                            onClick = { onOpenMessage(message.msgId, message.msgSeq) },
-                            onMediaClick = {
-                                val galleryList = mediaGalleryEntries
-                                val clickedIndex = galleryList.indexOfFirst { it.first == message.msgId }
-                                if (clickedIndex >= 0) {
-                                    val viewerItems = galleryList.map { it.second }
-                                    val pagination = if (
-                                        chatId.isNotBlank() &&
-                                        state.keyword.isBlank() &&
-                                        state.selectedSenders.isEmpty() &&
-                                        state.timePreset == SearchTimePreset.ANY
-                                    ) {
-                                        MediaViewerPagination(chatId = chatId, chatType = chatType)
-                                    } else {
-                                        null
-                                    }
-                                    showMediaViewer(
-                                        context = context,
-                                        items = viewerItems,
-                                        initialIndex = clickedIndex,
-                                        pagination = pagination
-                                    )
-                                } else {
-                                    onOpenMessage(message.msgId, message.msgSeq)
-                                }
+                    state.isLoading && state.results.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = padding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CenterLoading(scannedCount = state.scannedMessageCount)
+                        }
+                    }
+
+                    state.error != null && state.results.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = padding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CenterError(
+                                message = state.error ?: "搜索失败",
+                                onRetry = viewModel::retry
+                            )
+                        }
+                    }
+
+                    state.results.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = padding.calculateBottomPadding()),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptySearchResultState(
+                                scannedCount = state.scannedMessageCount,
+                                isScanningHistory = state.isScanningHistory,
+                                hasMore = state.hasMore,
+                                hasFilters = hasNonKeywordFilter,
+                                onScanDeeper = viewModel::loadMore,
+                                onResetFilters = viewModel::clearAllFilters
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("chat_search_results_list"),
+                            contentPadding = PaddingValues(
+                                top = 8.dp,
+                                bottom = padding.calculateBottomPadding() + 24.dp,
+                                start = 12.dp,
+                                end = 12.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item(key = "__search_summary_header__") {
+                                SearchSummaryHeader(
+                                    resultCount = state.results.size,
+                                    scannedCount = state.scannedMessageCount,
+                                    isScanningHistory = state.isScanningHistory
+                                )
                             }
-                        )
-                    }
 
-                    item(key = "__search_footer__") {
-                        SearchPaginationFooter(
-                            isLoadingMore = state.isLoadingMore || state.isScanningHistory,
-                            hasMore = state.hasMore,
-                            onLoadMore = viewModel::loadMore
-                        )
+                            items(state.results, key = { it.msgId }) { message ->
+                                SearchResultCard(
+                                    message = message,
+                                    keyword = state.keyword,
+                                    codeHighlightEnabled = codeHighlightEnabled,
+                                    isDarkTheme = isDarkTheme,
+                                    onClick = { onOpenMessage(message.msgId, message.msgSeq) },
+                                    onMediaClick = {
+                                        val galleryList = mediaGalleryEntries
+                                        val clickedIndex = galleryList.indexOfFirst { it.first == message.msgId }
+                                        if (clickedIndex >= 0) {
+                                            val viewerItems = galleryList.map { it.second }
+                                            val pagination = if (
+                                                chatId.isNotBlank() &&
+                                                state.keyword.isBlank() &&
+                                                state.selectedSenders.isEmpty() &&
+                                                state.timePreset == SearchTimePreset.ANY
+                                            ) {
+                                                MediaViewerPagination(chatId = chatId, chatType = chatType)
+                                            } else {
+                                                null
+                                            }
+                                            showMediaViewer(
+                                                context = context,
+                                                items = viewerItems,
+                                                initialIndex = clickedIndex,
+                                                pagination = pagination
+                                            )
+                                        } else {
+                                            onOpenMessage(message.msgId, message.msgSeq)
+                                        }
+                                    }
+                                )
+                            }
+
+                            item(key = "__search_footer__") {
+                                SearchPaginationFooter(
+                                    isLoadingMore = state.isLoadingMore || state.isScanningHistory,
+                                    hasMore = state.hasMore,
+                                    onLoadMore = viewModel::loadMore
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -41,8 +41,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -810,8 +813,15 @@ private fun CodeBlockComponent(
     val shape = RoundedCornerShape(16.dp)
     val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
+    var codeBlockBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+
     val containerModifier = Modifier
         .fillMaxWidth()
+        .onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                codeBlockBoundsInWindow = coords.boundsInWindow()
+            }
+        }
         .clip(shape)
         .background(MaterialTheme.colorScheme.surfaceContainerLow)
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape)
@@ -1123,6 +1133,7 @@ private fun CodeBlockComponent(
             showLineNumbersInitial = showLineNumbers,
             showDownloadButton = showDownloadButton,
             isDarkTheme = isDarkTheme,
+            sourceBoundsInWindow = codeBlockBoundsInWindow,
             onDismiss = { showFullScreenPreview = false }
         )
     }

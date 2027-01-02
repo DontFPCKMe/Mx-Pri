@@ -185,7 +185,9 @@ object AppIcons {
     val Sync get() = MaterialSymbols.Rounded.Sync
     val TableChart get() = MaterialSymbols.Rounded.Table_chart
     val Tag get() = MaterialSymbols.Rounded.Tag
+    val TextDecrease get() = MaterialSymbols.Rounded.Text_decrease
     val TextFields get() = MaterialSymbols.Rounded.Text_fields
+    val TextIncrease get() = MaterialSymbols.Rounded.Text_increase
     val Tune get() = MaterialSymbols.Rounded.Tune
     val Undo get() = MaterialSymbols.Rounded.Undo
     val Update get() = MaterialSymbols.Rounded.Update
@@ -202,6 +204,7 @@ object AppIcons {
     val Warning get() = MaterialSymbols.Rounded.Warning
     val WbSunny get() = MaterialSymbols.Rounded.Wb_sunny
     val WorkspacePremium get() = MaterialSymbols.Rounded.Workspace_premium
+    val WrapText get() = MaterialSymbols.Rounded.Wrap_text
 }
 
 object AppFilledIcons {

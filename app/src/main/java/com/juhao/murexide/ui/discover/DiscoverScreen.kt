@@ -4,6 +4,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -175,44 +183,58 @@ fun DiscoverScreen(
         }
     ) { contentPadding ->
         val combinedPadding = innerPadding + contentPadding
-        when (uiState.currentTab) {
-            DiscoverTab.BOTS -> BotsTabContent(
-                banners = uiState.banners,
-                bots = uiState.bots,
-                isLoading = uiState.isLoadingBots,
-                isRefreshing = uiState.isRefreshingBots,
-                contentPadding = combinedPadding,
-                onRefresh = viewModel::refreshBots,
-                onBannerClick = { banner -> openBanner(context, banner) },
-                onBotClick = { bot ->
-                    ConversationDetailActivity.start(
-                        context = context,
-                        chatId = bot.chatId,
-                        chatType = bot.chatTypeValue,
-                        chatName = bot.nickname,
-                        chatAvatar = bot.avatarUrl
-                    )
-                }
-            )
+        AnimatedContent(
+            targetState = uiState.currentTab,
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                val enterOffset: (Int) -> Int = { w -> if (forward) w / 7 else -w / 7 }
+                val exitOffset: (Int) -> Int = { w -> if (forward) -w / 9 else w / 9 }
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing), enterOffset) +
+                    fadeIn(tween(210))) togetherWith
+                    (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing), exitOffset) +
+                        fadeOut(tween(170)))
+            },
+            label = "discover_tab_transition"
+        ) { activeTab ->
+            when (activeTab) {
+                DiscoverTab.BOTS -> BotsTabContent(
+                    banners = uiState.banners,
+                    bots = uiState.bots,
+                    isLoading = uiState.isLoadingBots,
+                    isRefreshing = uiState.isRefreshingBots,
+                    contentPadding = combinedPadding,
+                    onRefresh = viewModel::refreshBots,
+                    onBannerClick = { banner -> openBanner(context, banner) },
+                    onBotClick = { bot ->
+                        ConversationDetailActivity.start(
+                            context = context,
+                            chatId = bot.chatId,
+                            chatType = bot.chatTypeValue,
+                            chatName = bot.nickname,
+                            chatAvatar = bot.avatarUrl
+                        )
+                    }
+                )
 
-            DiscoverTab.GROUPS -> GroupsTabContent(
-                categories = uiState.categories,
-                selectedParent = uiState.selectedParent,
-                selectedCategoryId = uiState.selectedCategoryId,
-                groups = uiState.groups,
-                isLoading = uiState.isLoadingGroups,
-                isRefreshing = uiState.isRefreshingGroups,
-                contentPadding = combinedPadding,
-                onParentSelected = viewModel::selectParent,
-                onCategorySelected = viewModel::selectCategory,
-                onRefresh = viewModel::refreshGroups,
-                onGroupClick = openGroup
-            )
+                DiscoverTab.GROUPS -> GroupsTabContent(
+                    categories = uiState.categories,
+                    selectedParent = uiState.selectedParent,
+                    selectedCategoryId = uiState.selectedCategoryId,
+                    groups = uiState.groups,
+                    isLoading = uiState.isLoadingGroups,
+                    isRefreshing = uiState.isRefreshingGroups,
+                    contentPadding = combinedPadding,
+                    onParentSelected = viewModel::selectParent,
+                    onCategorySelected = viewModel::selectCategory,
+                    onRefresh = viewModel::refreshGroups,
+                    onGroupClick = openGroup
+                )
 
-            DiscoverTab.LAKESIDE -> LakesideTabContent(
-                token = token,
-                contentPadding = combinedPadding
-            )
+                DiscoverTab.LAKESIDE -> LakesideTabContent(
+                    token = token,
+                    contentPadding = combinedPadding
+                )
+            }
         }
     }
 

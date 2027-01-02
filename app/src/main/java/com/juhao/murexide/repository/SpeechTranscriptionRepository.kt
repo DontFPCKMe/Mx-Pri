@@ -20,11 +20,15 @@ import com.juhao.murexide.network.NetworkClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -37,6 +41,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -46,38 +51,32 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 sealed interface AudioTranscriptionState {
-    data object Loading : AudioTranscriptionState
+    data class Loading(val partialText: String = "") : AudioTranscriptionState
     data class Success(val text: String) : AudioTranscriptionState
     data class Error(val message: String) : AudioTranscriptionState
 }
 
 /**
  * 语音消息转文字仓储：
- * 1. 优先尝试云湖服务端候选语音转文字接口（若服务端未开放 404 则自动记忆并跳过，避免重复请求）；
- * 2. 回退使用 Android 13+ 官方 [SpeechRecognizer] + [RecognizerIntent.EXTRA_AUDIO_SOURCE]
- *    解码 `.m4a` 语音流为 16-bit 单声道 PCM 进行系统级本地/官方语音转文字。
+ * 1. 若用户在设置中开启自定义 STT API，则使用兼容 OpenAI `/v1/audio/transcriptions` 的自定义接口；
+ * 2. 默认直接调用云湖官方 SSE 流式接口 `POST /v1/msg/audio-to-text`，实时回传增量文本并支持随时取消；
+ * 3. 无登录态或缺少会话标识时，在 Android 13+ 回退使用系统 [SpeechRecognizer]。
  */
 object SpeechTranscriptionRepository {
 
     private const val REFERER_KEY = "Referer"
     private const val REFERER_VALUE = "https://myapp.jwznb.com"
     private const val MAX_AUDIO_BYTES = 15L * 1024L * 1024L
-
-    private val candidateApiPaths = listOf(
-        "/v1/msg/audio-to-text",
-        "/v1/misc/audio-to-text",
-        "/v1/audio/to-text"
-    )
-    private val unsupportedApiPaths: MutableSet<String> =
-        Collections.synchronizedSet(mutableSetOf())
+    private const val OFFICIAL_AUDIO_TO_TEXT_PATH = "/v1/msg/audio-to-text"
 
     data class CustomSttApiConfig(
         val enabled: Boolean,
@@ -90,11 +89,22 @@ object SpeechTranscriptionRepository {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+
     private val sttHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val yunhuSttHttpClient: OkHttpClient by lazy {
+        NetworkClient.okHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 
@@ -143,50 +153,85 @@ object SpeechTranscriptionRepository {
         return transcribeAudioFileWithCustomApi(audioFile, config)
     }
 
-    fun dismiss(msgId: String) {
+    fun cancelTranscription(msgId: String) {
+        if (msgId.isBlank()) return
+        activeCalls.remove(msgId)?.cancel()
+        activeJobs.remove(msgId)?.cancel()
         _states.update { it - msgId }
+    }
+
+    fun dismiss(msgId: String) {
+        cancelTranscription(msgId)
     }
 
     fun transcribeMessage(context: Context, message: MessageItem) {
         val msgId = message.msgId
         val audioUrl = message.audioUrl?.trim().orEmpty()
-        if (msgId.isBlank() || audioUrl.isBlank()) return
+        if (msgId.isBlank() || (message.chatId.isBlank() && audioUrl.isBlank())) return
 
         val existing = _states.value[msgId]
         if (existing is AudioTranscriptionState.Loading) return
 
         val appContext = context.applicationContext
-        _states.update { it + (msgId to AudioTranscriptionState.Loading) }
+        _states.update { it + (msgId to AudioTranscriptionState.Loading()) }
 
-        scope.launch {
-            val result = runCatching {
-                transcribeInternal(appContext, message, audioUrl)
-            }
-            result.fold(
-                onSuccess = { text ->
-                    _states.update {
-                        it + (msgId to AudioTranscriptionState.Success(text))
-                    }
-                },
-                onFailure = { err ->
-                    if (err is CancellationException) throw err
-                    _states.update {
-                        it + (msgId to AudioTranscriptionState.Error(
-                            err.message?.takeIf { m -> m.isNotBlank() } ?: "语音转文字失败"
-                        ))
-                    }
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                val result = runCatching {
+                    transcribeInternal(
+                        context = appContext,
+                        message = message,
+                        audioUrl = audioUrl,
+                        onPartialText = { partial ->
+                            _states.update { current ->
+                                if (current[msgId] is AudioTranscriptionState.Loading) {
+                                    current + (msgId to AudioTranscriptionState.Loading(partial))
+                                } else {
+                                    current
+                                }
+                            }
+                        }
+                    )
                 }
-            )
+                result.fold(
+                    onSuccess = { text ->
+                        if (isActive && _states.value[msgId] is AudioTranscriptionState.Loading) {
+                            _states.update {
+                                it + (msgId to AudioTranscriptionState.Success(text))
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException || !isActive) {
+                            throw CancellationException("语音转文字已取消")
+                        }
+                        _states.update {
+                            it + (msgId to AudioTranscriptionState.Error(
+                                err.message?.takeIf { m -> m.isNotBlank() } ?: "语音转文字失败"
+                            ))
+                        }
+                    }
+                )
+            } finally {
+                activeCalls.remove(msgId)
+                activeJobs.remove(msgId, job)
+            }
         }
+        activeJobs[msgId] = job
     }
 
     private suspend fun transcribeInternal(
         context: Context,
         message: MessageItem,
-        audioUrl: String
+        audioUrl: String,
+        onPartialText: (String) -> Unit
     ): String {
         val customConfig = loadCustomSttConfig(context)
         if (customConfig.enabled && customConfig.url.isNotBlank()) {
+            if (audioUrl.isBlank()) {
+                throw IllegalStateException("未找到语音音频地址，无法使用自定义 API 转写")
+            }
             val downloadedFile = File.createTempFile("yh_stt_api_", ".m4a", context.cacheDir)
             try {
                 downloadAudioToFile(audioUrl, downloadedFile)
@@ -196,19 +241,29 @@ object SpeechTranscriptionRepository {
             }
         }
 
-        val token = AccountStorage.getInstance(context).getCurrentToken().orEmpty()
-        if (token.isNotBlank()) {
-            tryYunhuServerTranscription(
-                token = token,
-                message = message,
-                audioUrl = audioUrl
-            )?.let { serverText ->
-                return serverText
-            }
+        val accountStorage = AccountStorage.getInstance(context)
+        val token = accountStorage.getCurrentToken().orEmpty()
+        val currentUserId = accountStorage.getCurrentUserId().orEmpty()
+        val effectiveChatId = when {
+            message.chatType == 1 &&
+                message.direction != "right" &&
+                message.senderId.isNotBlank() &&
+                (message.chatId.isBlank() || message.chatId == currentUserId) -> message.senderId
+            else -> message.chatId
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            throw IllegalStateException("云湖开放 API 暂未提供语音转写接口，可在设置中配置语音转文字 API，或升级至 Android 13+")
+        if (token.isNotBlank() && effectiveChatId.isNotBlank() && message.msgId.isNotBlank()) {
+            return transcribeWithYunhuOfficialApi(
+                token = token,
+                chatType = message.chatType,
+                chatId = effectiveChatId,
+                msgId = message.msgId,
+                onPartialText = onPartialText
+            )
+        }
+
+        if (audioUrl.isBlank() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义语音转文字 API")
         }
 
         return transcribeWithOfficialAndroidAudioSource(context, audioUrl)
@@ -316,53 +371,108 @@ object SpeechTranscriptionRepository {
         }
     }
 
-    private suspend fun tryYunhuServerTranscription(
+    private suspend fun transcribeWithYunhuOfficialApi(
         token: String,
-        message: MessageItem,
-        audioUrl: String
-    ): String? = withContext(Dispatchers.IO) {
-        val baseUrl = NetworkClient.BASE_URL
-        val client = NetworkClient.okHttpClient
+        chatType: Int,
+        chatId: String,
+        msgId: String,
+        onPartialText: (String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val baseUrl = NetworkClient.BASE_URL.trimEnd('/')
         val payload = buildJsonObject {
-            put("msgId", message.msgId)
-            put("chatId", message.chatId)
-            put("chatType", message.chatType)
-            put("audioUrl", audioUrl)
-            put("url", audioUrl)
+            put("chatType", chatType)
+            put("chatId", chatId)
+            put("msgId", msgId)
         }.toString()
 
-        for (path in candidateApiPaths) {
-            if (path in unsupportedApiPaths) continue
-            try {
-                val request = Request.Builder()
-                    .url("$baseUrl$path")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .header("token", token)
-                    .build()
-                val text = client.newCall(request).execute().use { resp ->
-                    if (resp.code == 404 || resp.code == 405) {
-                        unsupportedApiPaths.add(path)
-                        return@use null
-                    }
-                    if (!resp.isSuccessful) return@use null
-                    val bodyStr = resp.body.string()
-                    val root = runCatching {
-                        json.parseToJsonElement(bodyStr) as? JsonObject
-                    }.getOrNull() ?: return@use null
-                    val code = (root["code"] as? JsonPrimitive)?.intOrNull ?: 0
-                    if (code != 1) return@use null
-                    extractTranscribedText(root)
-                }
-                if (!text.isNullOrBlank()) {
-                    return@withContext text.trim()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Ignore and fall back to official Android SpeechRecognizer
+        val request = Request.Builder()
+            .url("$baseUrl$OFFICIAL_AUDIO_TO_TEXT_PATH")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("token", token)
+            .header("Accept", "text/event-stream, application/json")
+            .build()
+
+        val call = yunhuSttHttpClient.newCall(request)
+        activeCalls[msgId] = call
+        val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
             }
         }
-        null
+
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errBody = runCatching { resp.body.string().trim() }.getOrDefault("")
+                    val errMsg = extractApiErrorMessage(errBody)
+                        ?: errBody.takeIf { it.isNotBlank() && !it.startsWith("<") }?.take(140)
+                        ?: "语音转文字失败（HTTP ${resp.code}）"
+                    throw IllegalStateException(errMsg)
+                }
+
+                val source = resp.body.source()
+                val accumulated = StringBuilder()
+
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val rawLine = source.readUtf8Line() ?: break
+                    val line = rawLine.trim()
+                    if (line.isEmpty()) continue
+
+                    val dataPayload = when {
+                        line.startsWith("data:") -> line.substring(5).trim()
+                        line.startsWith("{") -> line
+                        else -> continue
+                    }
+                    if (dataPayload.isEmpty()) continue
+                    if (dataPayload == "[DONE]") break
+
+                    val obj = runCatching {
+                        json.parseToJsonElement(dataPayload) as? JsonObject
+                    }.getOrNull() ?: continue
+
+                    val code = (obj["code"] as? JsonPrimitive)?.intOrNull
+                    if (code != null && code != 1) {
+                        val errMsg = extractApiErrorMessage(dataPayload) ?: "语音转文字失败"
+                        throw IllegalStateException(errMsg)
+                    }
+
+                    val chunkText = (obj["text"] as? JsonPrimitive)?.contentOrNull
+                    if (!chunkText.isNullOrEmpty()) {
+                        accumulated.append(chunkText)
+                        onPartialText(accumulated.toString())
+                    } else {
+                        val extracted = extractTranscribedText(obj)
+                        if (!extracted.isNullOrBlank()) {
+                            accumulated.append(extracted)
+                            onPartialText(accumulated.toString())
+                        } else if (code == null) {
+                            val errMsg = extractApiErrorMessage(dataPayload)
+                            if (!errMsg.isNullOrBlank() &&
+                                !errMsg.equals("success", ignoreCase = true) &&
+                                !errMsg.equals("ok", ignoreCase = true)
+                            ) {
+                                throw IllegalStateException(errMsg)
+                            }
+                        }
+                    }
+                }
+
+                val finalText = accumulated.toString().trim()
+                if (finalText.isEmpty()) {
+                    throw IllegalStateException("未识别到文字")
+                }
+                finalText
+            }
+        } catch (e: IOException) {
+            if (call.isCanceled()) {
+                throw CancellationException("已取消转文字")
+            }
+            throw e
+        } finally {
+            completionHandle?.dispose()
+            activeCalls.remove(msgId, call)
+        }
     }
 
     private fun extractTranscribedText(root: JsonObject): String? {

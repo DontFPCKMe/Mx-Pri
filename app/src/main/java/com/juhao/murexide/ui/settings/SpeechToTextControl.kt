@@ -183,7 +183,7 @@ fun SpeechToTextControl(
                 subtitle = if (sttEnabled) {
                     "已启用：语音消息「转文字」与聊天输入「语音转文字」均使用下方自定义 API"
                 } else {
-                    "未启用：默认使用系统官方语音识别引擎；开启后接入兼容 OpenAI /v1/audio/transcriptions 的接口"
+                    "未启用：语音消息默认使用云湖官方转文字接口，语音输入使用系统语音识别；开启后统一接入兼容 OpenAI /v1/audio/transcriptions 的自定义 API"
                 },
                 checked = sttEnabled,
                 onCheckedChange = { checked ->

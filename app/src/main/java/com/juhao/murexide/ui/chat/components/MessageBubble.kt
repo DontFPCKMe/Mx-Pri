@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -821,6 +822,11 @@ private fun MessageMenu(
 ) {
     var showSelectTextDialog by remember(message.msgId) { mutableStateOf(false) }
     var subMenu by remember(message.msgId) { mutableStateOf<String?>(null) }
+    val isTranscribingAudio by remember(message.msgId) {
+        SpeechTranscriptionRepository.states
+            .map { it[message.msgId] is AudioTranscriptionState.Loading }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
 
     if (showSelectTextDialog) {
         SelectTextDialog(
@@ -874,15 +880,29 @@ private fun MessageMenu(
                 }
             }
             HorizontalDivider()
-            if (message.contentType == MessageItem.CONTENT_TYPE_AUDIO && !message.audioUrl.isNullOrBlank()) {
+            val canTranscribeAudio = message.contentType == MessageItem.CONTENT_TYPE_AUDIO &&
+                message.msgId.isNotBlank() &&
+                (message.chatId.isNotBlank() || !message.audioUrl.isNullOrBlank())
+            if (canTranscribeAudio) {
                 DropdownMenuItem(
-                    text = { Text("转文字") },
+                    text = { Text(if (isTranscribingAudio) "取消转文字" else "转文字") },
+                    modifier = Modifier.testTag(
+                        if (isTranscribingAudio) "cancel_transcribe_menu_item" else "transcribe_audio_menu_item"
+                    ),
                     onClick = {
                         showMenuChanged(null)
-                        SpeechTranscriptionRepository.transcribeMessage(context, message)
+                        if (isTranscribingAudio) {
+                            SpeechTranscriptionRepository.cancelTranscription(message.msgId)
+                        } else {
+                            SpeechTranscriptionRepository.transcribeMessage(context, message)
+                        }
                     },
                     leadingIcon = {
-                        Icon(AppIcons.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            if (isTranscribingAudio) AppIcons.Close else AppIcons.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 )
             }
@@ -1260,23 +1280,53 @@ private fun AudioContent(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                    modifier = Modifier.widthIn(min = 120.dp, max = 248.dp)
+                    modifier = Modifier
+                        .widthIn(min = 148.dp, max = 248.dp)
+                        .testTag("audio_transcription_loading")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        AppLoadingIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            style = LoadingIndicatorStyle.CIRCULAR
-                        )
-                        Text(
-                            text = "正在转为文字...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (state.partialText.isNotBlank()) {
+                            Text(
+                                text = state.partialText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(top = 6.dp, end = 8.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppLoadingIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                style = LoadingIndicatorStyle.CIRCULAR
+                            )
+                            Text(
+                                text = if (state.partialText.isNotBlank()) "转文字中..." else "正在转为文字...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!isSelectionMode) {
+                                IconButton(
+                                    onClick = {
+                                        SpeechTranscriptionRepository.cancelTranscription(message.msgId)
+                                    },
+                                    modifier = Modifier.testTag("cancel_audio_transcription_button")
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Close,
+                                        contentDescription = "取消转文字",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1287,6 +1337,7 @@ private fun AudioContent(
                     modifier = Modifier
                         .widthIn(min = 120.dp, max = 248.dp)
                         .clip(RoundedCornerShape(12.dp))
+                        .testTag("audio_transcription_result")
                         .clickable(enabled = !isSelectionMode) {
                             scope.launch {
                                 clipboardManager.setClipEntry(
@@ -1309,18 +1360,42 @@ private fun AudioContent(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
                     modifier = Modifier
-                        .widthIn(min = 120.dp, max = 248.dp)
+                        .widthIn(min = 148.dp, max = 248.dp)
                         .clip(RoundedCornerShape(12.dp))
+                        .testTag("audio_transcription_error")
                         .clickable(enabled = !isSelectionMode) {
                             SpeechTranscriptionRepository.dismiss(message.msgId)
                         }
                 ) {
-                    Text(
-                        text = state.message,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(vertical = 6.dp)
+                        )
+                        if (!isSelectionMode) {
+                            IconButton(
+                                onClick = {
+                                    SpeechTranscriptionRepository.transcribeMessage(context, message)
+                                },
+                                modifier = Modifier.testTag("retry_audio_transcription_button")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Refresh,
+                                    contentDescription = "重试转文字",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
             null -> Unit
