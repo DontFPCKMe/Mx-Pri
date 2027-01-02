@@ -33,6 +33,7 @@ import com.juhao.murexide.utils.splitfile.SplitFileTransfer
 import com.juhao.murexide.utils.splitfile.RickkobeSplitProtocol
 import com.juhao.murexide.network.WebSocketManager
 import com.juhao.murexide.network.RecallActor
+import com.juhao.murexide.repository.SpeechTranscriptionRepository
 import com.juhao.murexide.ui.chat.components.AudioPlaybackManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -748,6 +749,7 @@ class ChatViewModel(
             draft = if (!sending && text.isNotBlank()) text else ""
         )
         ActiveConversationRegistry.deactivate(this)
+        SpeechTranscriptionRepository.clearForConversation(chatType, chatId)
         super.onCleared()
     }
 
@@ -1126,6 +1128,45 @@ class ChatViewModel(
             return
         }
         _uiState.update { it.copy(sendType = normalized) }
+    }
+
+    fun sendDirectTextMessage(rawText: String) {
+        val content = rawText.trim()
+        if (content.isEmpty()) return
+        val state = _uiState.value
+        if (state.isSending) return
+        if (chatType == 2 && !state.isAdmin && MessageItem.CONTENT_TYPE_TEXT in state.limitedMsgType) {
+            viewModelScope.launch {
+                _toastMessage.emit("当前群聊不允许发送文本消息")
+            }
+            return
+        }
+        val prevText = state.inputText
+        val prevSelStart = state.inputSelectionStart
+        val prevSelEnd = state.inputSelectionEnd
+        val prevMentions = state.mentions
+        val prevSendType = state.sendType
+        _uiState.update {
+            it.copy(
+                inputText = content,
+                inputSelectionStart = content.length,
+                inputSelectionEnd = content.length,
+                mentions = emptyList(),
+                sendType = "text"
+            )
+        }
+        sendMessage("text")
+        if (prevText.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    inputText = prevText,
+                    inputSelectionStart = prevSelStart,
+                    inputSelectionEnd = prevSelEnd,
+                    mentions = prevMentions,
+                    sendType = prevSendType
+                )
+            }
+        }
     }
 
     fun sendMessage(sendTypeOverride: String? = null) {

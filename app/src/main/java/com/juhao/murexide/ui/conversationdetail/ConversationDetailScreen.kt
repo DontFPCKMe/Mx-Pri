@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -129,7 +130,6 @@ fun ConversationDetailScreen(
     var showReportDialog by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showCleanConfirm by remember { mutableStateOf(false) }
-    var showShareCardDialog by remember { mutableStateOf(false) }
     var uploadingBackground by remember { mutableStateOf(false) }
     val groupListState = rememberLazyListState()
     val userListState = rememberLazyListState()
@@ -573,10 +573,6 @@ fun ConversationDetailScreen(
         shareState = shareState,
         onDismiss = viewModel::closeShareDialog,
         onRetry = viewModel::openShareDialog,
-        onShareOfficialCard = {
-            viewModel.closeShareDialog()
-            showShareCardDialog = true
-        },
         onShareCard = {
             val html = viewModel.buildShareCardHtml()
             viewModel.closeShareDialog()
@@ -615,20 +611,6 @@ fun ConversationDetailScreen(
                     enabled = !state.isCleaningMessages,
                     onClick = { showCleanConfirm = false }
                 ) { Text("取消") }
-            }
-        )
-    }
-
-    if (showShareCardDialog && detail != null) {
-        ShareCardRecipientsDialog(
-            token = viewModel.token,
-            targetName = detail.name.ifBlank { detail.chatId },
-            isSending = state.isSharingCard,
-            onDismiss = { showShareCardDialog = false },
-            onSend = { recipients ->
-                viewModel.shareCardToRecipients(recipients) {
-                    showShareCardDialog = false
-                }
             }
         )
     }
@@ -1651,7 +1633,6 @@ private fun ShareLinkSheet(
     shareState: ShareLinkDialogState,
     onDismiss: () -> Unit,
     onRetry: () -> Unit,
-    onShareOfficialCard: () -> Unit,
     onShareCard: () -> Unit
 ) {
     if (!shareState.isOpen) return
@@ -1753,26 +1734,18 @@ private fun ShareLinkSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
+                                .testTag("share_copy_link_button")
                         ) {
                             Icon(AppIcons.ContentCopy, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("复制链接")
-                        }
-                        Button(
-                            onClick = onShareOfficialCard,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(AppIcons.PersonAdd, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("发送云湖名片给好友/群聊")
                         }
                         OutlinedButton(
                             onClick = onShareCard,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
+                                .testTag("share_html_card_button")
                         ) {
                             Icon(AppIcons.Share, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))

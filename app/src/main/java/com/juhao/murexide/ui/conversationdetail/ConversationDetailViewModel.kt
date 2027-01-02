@@ -928,23 +928,73 @@ class ConversationDetailViewModel(
             3 -> "bot"
             else -> "user"
         }
+        val typeLabel = when (detail.chatType) {
+            2 -> "群聊"
+            3 -> "机器人"
+            else -> "好友"
+        }
+        val accentColor = when (detail.chatType) {
+            2 -> "#4F7CFF"
+            3 -> "#8B5CF6"
+            else -> "#10B981"
+        }
+        val badgeBg = when (detail.chatType) {
+            2 -> "rgba(79,124,255,0.16)"
+            3 -> "rgba(139,92,246,0.16)"
+            else -> "rgba(16,185,129,0.16)"
+        }
         val avatar = detail.avatarUrl.escapeHtml()
-        val name = detail.name.ifBlank { "会话" }.escapeHtml()
+        val name = detail.name.ifBlank { "云湖会话" }.escapeHtml()
         val chatId = detail.chatId.escapeHtml()
+        val metaText = buildString {
+            append("ID ").append(chatId)
+            val count = detail.memberCount
+            if (detail.chatType == 2 && count != null && count > 0L) {
+                append(" · ").append(count).append(" 位成员")
+            } else if (!detail.categoryName.isNullOrBlank()) {
+                append(" · ").append(detail.categoryName.trim().escapeHtml())
+            }
+        }
+        val rawIntro = detail.introduction.trim().replace(Regex("\\s+"), " ")
+        val introText = when {
+            rawIntro.isEmpty() -> ""
+            rawIntro.length > 56 -> rawIntro.take(56).trimEnd() + "…"
+            else -> rawIntro
+        }.escapeHtml()
 
         return buildString {
-            append("<a href=\"yunhu://chat-add?id=$chatId&type=$type\" style=\"display:block;text-decoration:none;color:inherit;-webkit-tap-highlight-color:transparent;border:none;outline:none;\">")
-            append("<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:280px;border-collapse:collapse;border:none;\"><tr>")
-            append("<td style=\"width:44px;padding:0;vertical-align:middle;border:none;\">")
-            append("<div style=\"width:44px;height:44px;border-radius:10px;overflow:hidden;border:none;outline:none;\">")
-            append("<img src=\"$avatar\" width=\"44\" height=\"44\" style=\"display:block;width:44px;height:44px;min-width:44px;min-height:44px;max-width:44px;max-height:44px;border-radius:10px;object-fit:cover;border:0;outline:none;padding:0;margin:0;\" alt=\"\">")
+            append("<a href=\"yunhu://chat-add?id=$chatId&type=$type\" style=\"display:block;max-width:296px;text-decoration:none;color:inherit;-webkit-tap-highlight-color:transparent;border:none;outline:none;\">")
+            append("<div style=\"border-radius:14px;overflow:hidden;border:1px solid rgba(128,128,128,0.22);background:rgba(128,128,128,0.08);\">")
+            // Top color accent strip
+            append("<div style=\"height:3px;background:$accentColor;font-size:0;line-height:0;\"></div>")
+            // Card main body
+            append("<div style=\"padding:12px 14px 10px 14px;\">")
+            append("<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;border-collapse:collapse;border:none;margin:0;\"><tr>")
+            append("<td style=\"width:48px;padding:0;vertical-align:top;border:none;\">")
+            append("<div style=\"width:48px;height:48px;border-radius:12px;overflow:hidden;border:1px solid rgba(128,128,128,0.18);background:rgba(128,128,128,0.12);\">")
+            append("<img src=\"$avatar\" width=\"48\" height=\"48\" style=\"display:block;width:48px;height:48px;min-width:48px;min-height:48px;max-width:48px;max-height:48px;border-radius:11px;object-fit:cover;border:0;outline:none;padding:0;margin:0;\" alt=\"\">")
             append("</div>")
             append("</td>")
-            append("<td style=\"padding:0 0 0 10px;vertical-align:middle;border:none;\">")
-            append("<div style=\"font-size:15px;font-weight:600;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;\">$name</div>")
-            append("<div style=\"font-size:12px;line-height:16px;margin-top:2px;opacity:0.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;\">点击查看会话信息</div>")
+            append("<td style=\"padding:0 0 0 12px;vertical-align:middle;border:none;\">")
+            append("<div style=\"font-size:15px;font-weight:700;line-height:20px;margin:0;\">")
+            append("<span>$name</span>")
+            append("<span style=\"display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:$badgeBg;color:$accentColor;font-size:10px;font-weight:600;line-height:15px;vertical-align:middle;\">$typeLabel</span>")
+            append("</div>")
+            append("<div style=\"font-size:12px;line-height:17px;margin-top:4px;opacity:0.68;\">$metaText</div>")
             append("</td>")
             append("</tr></table>")
+            if (introText.isNotEmpty()) {
+                append("<div style=\"margin-top:9px;padding-top:8px;border-top:1px solid rgba(128,128,128,0.14);font-size:12px;line-height:17px;opacity:0.78;\">$introText</div>")
+            }
+            append("</div>")
+            // Footer bar
+            append("<div style=\"padding:7px 14px;border-top:1px solid rgba(128,128,128,0.14);background:rgba(128,128,128,0.06);\">")
+            append("<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;border-collapse:collapse;border:none;margin:0;\"><tr>")
+            append("<td style=\"padding:0;border:none;font-size:11px;line-height:15px;opacity:0.62;\">云湖会话名片</td>")
+            append("<td style=\"padding:0;border:none;text-align:right;font-size:11px;line-height:15px;font-weight:600;color:$accentColor;\">查看详情 ›</td>")
+            append("</tr></table>")
+            append("</div>")
+            append("</div>")
             append("</a>")
         }
     }

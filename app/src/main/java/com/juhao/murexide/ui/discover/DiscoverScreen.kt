@@ -35,11 +35,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExpandedFullScreenSearchBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.Text
@@ -49,7 +52,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -111,6 +118,8 @@ fun DiscoverScreen(
     val searchBarState = rememberSearchBarState()
     val textFieldState = rememberTextFieldState()
     val scope = rememberCoroutineScope()
+    val lakesideToolbarState = rememberLakesideToolbarState()
+    var showLakesideMoreMenu by remember { mutableStateOf(false) }
 
     val tabs = listOf(
         DiscoverTab.BOTS to "机器人广场",
@@ -164,15 +173,97 @@ fun DiscoverScreen(
     StyledScaffold(
         modifier = modifier,
         title = { Text("发现") },
-        actions = if (uiState.currentTab == DiscoverTab.GROUPS) {
-            {
-                IconButton(onClick = {
-                    scope.launch { searchBarState.animateToExpanded() }
-                }) {
-                    Icon(AppIcons.Search, contentDescription = "搜索")
+        actions = when (uiState.currentTab) {
+            DiscoverTab.GROUPS -> {
+                {
+                    IconButton(onClick = {
+                        scope.launch { searchBarState.animateToExpanded() }
+                    }) {
+                        Icon(AppIcons.Search, contentDescription = "搜索")
+                    }
                 }
             }
-        } else null,
+            DiscoverTab.LAKESIDE -> {
+                {
+                    IconButton(
+                        onClick = { lakesideToolbarState.requestOpenCompose() },
+                        modifier = Modifier.testTag("lakeside_publish_button")
+                    ) {
+                        Icon(AppIcons.Add, contentDescription = "发布湖畔内容")
+                    }
+                    IconButton(
+                        onClick = { lakesideToolbarState.showMineSheet = true },
+                        modifier = Modifier.testTag("lakeside_mine_button")
+                    ) {
+                        Icon(AppIcons.Person, contentDescription = "我的湖畔")
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showLakesideMoreMenu = true },
+                            modifier = Modifier.testTag("lakeside_more_menu_button")
+                        ) {
+                            Icon(AppIcons.MoreVert, contentDescription = "湖畔更多选项")
+                        }
+                        DropdownMenu(
+                            expanded = showLakesideMoreMenu,
+                            onDismissRequest = { showLakesideMoreMenu = false },
+                            shape = MenuDefaults.standaloneGroupShape
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (lakesideToolbarState.showSearchBar) "收起搜索" else "搜索湖畔内容")
+                                },
+                                leadingIcon = {
+                                    Icon(AppIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    showLakesideMoreMenu = false
+                                    lakesideToolbarState.showSearchBar = !lakesideToolbarState.showSearchBar
+                                },
+                                modifier = Modifier.testTag("lakeside_menu_search_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("屏蔽社区内容") },
+                                leadingIcon = {
+                                    Icon(
+                                        AppIcons.VisibilityOff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = if (lakesideToolbarState.excludeCommunity) {
+                                    {
+                                        Icon(
+                                            AppIcons.Check,
+                                            contentDescription = "已开启",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showLakesideMoreMenu = false
+                                    lakesideToolbarState.excludeCommunity = !lakesideToolbarState.excludeCommunity
+                                },
+                                modifier = Modifier.testTag("lakeside_exclude_community_chip")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("屏蔽名单") },
+                                leadingIcon = {
+                                    Icon(AppIcons.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    showLakesideMoreMenu = false
+                                    lakesideToolbarState.showBlacklistDialog = true
+                                },
+                                modifier = Modifier.testTag("lakeside_blacklist_button")
+                            )
+                        }
+                    }
+                }
+            }
+            else -> null
+        },
         extraContent = {
             CapsuleTabBar(
                 tabs = tabs.map { it.second },
@@ -232,7 +323,8 @@ fun DiscoverScreen(
 
                 DiscoverTab.LAKESIDE -> LakesideTabContent(
                     token = token,
-                    contentPadding = combinedPadding
+                    contentPadding = combinedPadding,
+                    toolbarState = lakesideToolbarState
                 )
             }
         }

@@ -386,33 +386,31 @@ class GroupRepository {
         }
     }
 
-    /** 全员禁言开关（群主/管理员可用）。 */
+    /**
+     * 全员禁言开关（群主/管理员可用）。
+     * 云湖服务端并无 `/v1/group/gag` 或 `/v1/group/gag-all` 接口（请求会返回 404），
+     * 实际通过 `POST /v1/group/msg-type-limit` 限制普通成员发送全部消息类型实现（群主与管理员不受限）。
+     */
     suspend fun setGroupGagAll(
         token: String,
         groupId: String,
         gagAll: Boolean
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        val primaryBody = JSONObject().apply {
-            put("groupId", groupId)
-            put("gag", if (gagAll) -1 else 0)
-        }.toString()
-        val firstAttempt = postGroupJsonWithFallback(
-            token = token,
-            body = primaryBody,
-            paths = listOf("/v1/group/gag", "/v1/group/gag-all"),
-            fallbackError = "设置全员禁言失败"
-        )
-        if (firstAttempt.isSuccess || !gagAll) return@withContext firstAttempt
-        val altBody = JSONObject().apply {
-            put("groupId", groupId)
-            put("gag", 1)
-        }.toString()
-        postGroupJsonWithFallback(
-            token = token,
-            body = altBody,
-            paths = listOf("/v1/group/gag", "/v1/group/gag-all"),
-            fallbackError = "设置全员禁言失败"
-        )
+    ): Result<Set<Int>> = withContext(Dispatchers.IO) {
+        if (!gagAll) {
+            return@withContext setMsgTypeLimit(token, groupId, "").map { emptySet() }
+        }
+        val fullResult = setMsgTypeLimit(token, groupId, ALL_MUTE_MSG_TYPES_FULL.sorted().joinToString(","))
+        if (fullResult.isSuccess) {
+            return@withContext Result.success(ALL_MUTE_MSG_TYPES_FULL)
+        }
+        setMsgTypeLimit(token, groupId, ALL_MUTE_MSG_TYPES_CORE.sorted().joinToString(","))
+            .map { ALL_MUTE_MSG_TYPES_CORE }
+    }
+
+    companion object {
+        /** 云湖标准消息类型（全选后普通成员无法发送任何消息，群主/管理员可正常发言）。 */
+        val ALL_MUTE_MSG_TYPES_CORE: Set<Int> = setOf(1, 2, 3, 4, 6, 7, 8, 10, 11, 13)
+        val ALL_MUTE_MSG_TYPES_FULL: Set<Int> = ALL_MUTE_MSG_TYPES_CORE + 14
     }
 
     /** 设置群消息自动销毁时长（秒，0 为关闭，群主可用）。 */

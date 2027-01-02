@@ -114,11 +114,8 @@ class GroupSettingsViewModel(
             _uiState.update { it.copy(isLoading = true) }
             repository.getDetail(token, groupId, 2)
                 .onSuccess { d ->
-                    val nowSec = System.currentTimeMillis() / 1000L
-                    val gagUntil = d.gagUntilTimestamp ?: 0L
-                    val muteAllActive = gagUntil == -1L ||
-                        (gagUntil in 1L..9_999_999_999L && gagUntil > nowSec) ||
-                        (gagUntil >= 10_000_000_000L && gagUntil > System.currentTimeMillis())
+                    val parsedLimitedTypes = parseMsgTypes(d.limitedMsgType)
+                    val muteAllActive = GroupRepository.ALL_MUTE_MSG_TYPES_CORE.all { it in parsedLimitedTypes }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -134,7 +131,7 @@ class GroupSettingsViewModel(
                             categoryName = d.categoryName ?: "",
                             categoryId = d.categoryId ?: 0L,
                             permissionLevel = d.permissionLevel,
-                            limitedMsgType = parseMsgTypes(d.limitedMsgType),
+                            limitedMsgType = parsedLimitedTypes,
                             denyMembersUploadToGroupDisk = d.denyMembersUploadToGroupDisk,
                             groupCode = d.groupCode ?: "",
                             isMuteAll = muteAllActive,
@@ -320,7 +317,14 @@ class GroupSettingsViewModel(
         viewModelScope.launch {
             groupRepository.setMsgTypeLimit(token, groupId, types.sorted().joinToString(","))
                 .onSuccess {
-                    _uiState.update { it.copy(limitedMsgType = types, isSavingMsgTypeLimit = false) }
+                    val muteAllActive = GroupRepository.ALL_MUTE_MSG_TYPES_CORE.all { it in types }
+                    _uiState.update {
+                        it.copy(
+                            limitedMsgType = types,
+                            isMuteAll = muteAllActive,
+                            isSavingMsgTypeLimit = false
+                        )
+                    }
                     _events.emit(GroupSettingsEvent.ShowToast("消息类型限制已保存"))
                 }
                 .onFailure { e ->
@@ -407,8 +411,14 @@ class GroupSettingsViewModel(
         _uiState.update { it.copy(isMuteAll = value, isSavingMuteAll = true) }
         viewModelScope.launch {
             groupRepository.setGroupGagAll(token, groupId, value)
-                .onSuccess {
-                    _uiState.update { it.copy(isSavingMuteAll = false) }
+                .onSuccess { appliedTypes ->
+                    _uiState.update {
+                        it.copy(
+                            isMuteAll = value,
+                            limitedMsgType = appliedTypes,
+                            isSavingMuteAll = false
+                        )
+                    }
                     _events.emit(
                         GroupSettingsEvent.ShowToast(if (value) "已开启全员禁言" else "已关闭全员禁言")
                     )

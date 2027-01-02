@@ -91,6 +91,7 @@ object SpeechTranscriptionRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val messageConversationKeys = ConcurrentHashMap<String, Set<String>>()
 
     private val sttHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -157,11 +158,43 @@ object SpeechTranscriptionRepository {
         if (msgId.isBlank()) return
         activeCalls.remove(msgId)?.cancel()
         activeJobs.remove(msgId)?.cancel()
+        messageConversationKeys.remove(msgId)
         _states.update { it - msgId }
     }
 
     fun dismiss(msgId: String) {
         cancelTranscription(msgId)
+    }
+
+    /**
+     * 退出会话时清理该会话下所有语音转文字记录与进行中的请求，
+     * 再次进入会话后需要重新触发识别，避免状态常驻。
+     */
+    fun clearForConversation(chatType: Int, chatId: String) {
+        val targetKey = "$chatType:$chatId"
+        val matchedIds = messageConversationKeys.entries
+            .filter { (_, keys) -> chatId.isBlank() || targetKey in keys }
+            .map { it.key }
+        if (matchedIds.isEmpty()) return
+        matchedIds.forEach { id ->
+            activeCalls.remove(id)?.cancel()
+            activeJobs.remove(id)?.cancel()
+            messageConversationKeys.remove(id)
+        }
+        _states.update { current ->
+            var next = current
+            matchedIds.forEach { id -> next = next - id }
+            next
+        }
+    }
+
+    fun clearAll() {
+        activeCalls.values.forEach { it.cancel() }
+        activeCalls.clear()
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        messageConversationKeys.clear()
+        _states.value = emptyMap()
     }
 
     fun transcribeMessage(context: Context, message: MessageItem) {
@@ -171,6 +204,14 @@ object SpeechTranscriptionRepository {
 
         val existing = _states.value[msgId]
         if (existing is AudioTranscriptionState.Loading) return
+
+        val convKeys = buildSet {
+            if (message.chatId.isNotBlank()) add("${message.chatType}:${message.chatId}")
+            if (message.chatType == 1 && message.senderId.isNotBlank()) {
+                add("${message.chatType}:${message.senderId}")
+            }
+        }
+        messageConversationKeys[msgId] = convKeys
 
         val appContext = context.applicationContext
         _states.update { it + (msgId to AudioTranscriptionState.Loading()) }

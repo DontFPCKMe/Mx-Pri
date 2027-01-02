@@ -8,9 +8,15 @@ import com.juhao.murexide.ui.icons.AutoMirroredIcon
 import android.content.ClipData
 import android.view.View
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -589,17 +595,20 @@ private fun MessageBubbleBody(
                     bottomEnd = bubbleCornerRadius.dp
                 )
 
-                Row(verticalAlignment = Alignment.Bottom) {
-                    if (isFirstFromSender && (!hideCard || isFileContent)) {
-                        Spacer(Modifier.size(4.dp))
-                        QuarterCircleCorner(
-                            color = cardColor,
-                            isMine = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) !isMine else isMine,
-                            defaultLayoutDirection = defaultLayoutDirection
-                        )
-                    } else {
-                        Spacer(Modifier.size(12.dp))
-                    }
+                Column(
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        if (isFirstFromSender && (!hideCard || isFileContent)) {
+                            Spacer(Modifier.size(4.dp))
+                            QuarterCircleCorner(
+                                color = cardColor,
+                                isMine = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) !isMine else isMine,
+                                defaultLayoutDirection = defaultLayoutDirection
+                            )
+                        } else {
+                            Spacer(Modifier.size(12.dp))
+                        }
 
                     Card(
                         shape = cardShape,
@@ -717,15 +726,27 @@ private fun MessageBubbleBody(
                         }
                     }
 
-                    if (hideCard && hasQuote) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        QuoteCard(
-                            message = message,
-                            hideSenderInfo = hideSenderInfo,
-                            hideImages = hideImages,
-                            onQuoteClick = onQuoteClick,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        if (hideCard && hasQuote) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            QuoteCard(
+                                message = message,
+                                hideSenderInfo = hideSenderInfo,
+                                hideImages = hideImages,
+                                onQuoteClick = onQuoteClick,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
+
+                    if (message.contentType == MessageItem.CONTENT_TYPE_AUDIO && !message.isRecalled) {
+                        CompositionLocalProvider(LocalLayoutDirection provides defaultLayoutDirection) {
+                            AudioTranscriptionAttachment(
+                                message = message,
+                                isSelectionMode = isSelectionMode,
+                                context = context,
+                                modifier = Modifier.padding(start = 12.dp, top = 5.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1227,6 +1248,53 @@ private fun AudioContent(
             .map { it.messageId == message.msgId && it.isPlaying }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
+
+    val durationText = formatAudioDuration(audioDuration)
+    val audioWidth = (146 + audioDuration * 4).coerceIn(146, 240).dp
+
+    Surface(
+        modifier = Modifier
+            .width(audioWidth)
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = !isSelectionMode && !message.isRecalled && audioUrl != null) {
+                audioUrl?.let {
+                    AudioPlaybackManager.toggle(context = context, messageId = message.msgId, url = it)
+                }
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = if (isMine) MaterialTheme.colorScheme.primaryContainer else incomingAttachmentBackgroundColor
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 10.dp, end = 44.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isPlaying) AppIcons.Pause else AppIcons.PlayArrow,
+                contentDescription = if (isPlaying) "暂停语音" else "播放语音",
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = durationText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioTranscriptionAttachment(
+    message: MessageItem,
+    isSelectionMode: Boolean,
+    context: android.content.Context,
+    modifier: Modifier = Modifier
+) {
     val transcriptionState by remember(message.msgId) {
         SpeechTranscriptionRepository.states
             .map { it[message.msgId] }
@@ -1235,70 +1303,41 @@ private fun AudioContent(
     val clipboardManager = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    val durationText = formatAudioDuration(audioDuration)
-    val audioWidth = (120 + audioDuration * 4).coerceIn(120, 240).dp
-
-    Column(
-        modifier = Modifier.animateContentSize(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+    AnimatedVisibility(
+        visible = transcriptionState != null,
+        enter = expandVertically(spring(dampingRatio = 0.84f, stiffness = 400f)) + fadeIn(tween(180)),
+        exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
+        modifier = modifier
     ) {
-        Surface(
-            modifier = Modifier
-                .width(audioWidth)
-                .height(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(enabled = !isSelectionMode && !message.isRecalled && audioUrl != null) {
-                    audioUrl?.let {
-                        AudioPlaybackManager.toggle(context = context, messageId = message.msgId, url = it)
-                    }
-                },
-            shape = RoundedCornerShape(16.dp),
-            color = if (isMine) MaterialTheme.colorScheme.primaryContainer else incomingAttachmentBackgroundColor
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) AppIcons.Pause else AppIcons.PlayArrow,
-                    contentDescription = if (isPlaying) "暂停语音" else "播放语音",
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = durationText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-            }
-        }
-
         when (val state = transcriptionState) {
             is AudioTranscriptionState.Loading -> {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
                     modifier = Modifier
-                        .widthIn(min = 148.dp, max = 248.dp)
+                        .widthIn(min = 160.dp, max = 264.dp)
+                        .animateContentSize(spring(dampingRatio = 0.86f, stiffness = 420f))
                         .testTag("audio_transcription_loading")
                 ) {
                     Column(
-                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (state.partialText.isNotBlank()) {
                             Text(
                                 text = state.partialText,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(top = 6.dp, end = 8.dp)
+                                modifier = Modifier.padding(end = 8.dp)
                             )
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             AppLoadingIndicator(
                                 modifier = Modifier.size(14.dp),
@@ -1306,7 +1345,7 @@ private fun AudioContent(
                                 style = LoadingIndicatorStyle.CIRCULAR
                             )
                             Text(
-                                text = if (state.partialText.isNotBlank()) "转文字中..." else "正在转为文字...",
+                                text = if (state.partialText.isNotBlank()) "实时识别中..." else "正在转为文字...",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -1332,11 +1371,15 @@ private fun AudioContent(
             }
             is AudioTranscriptionState.Success -> {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
                     modifier = Modifier
-                        .widthIn(min = 120.dp, max = 248.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .widthIn(min = 160.dp, max = 264.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .testTag("audio_transcription_result")
                         .clickable(enabled = !isSelectionMode) {
                             scope.launch {
@@ -1347,31 +1390,72 @@ private fun AudioContent(
                             Toast.makeText(context, "已复制转写文字", Toast.LENGTH_SHORT).show()
                         }
                 ) {
-                    Text(
-                        text = state.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.GraphicEq,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "转文字",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!isSelectionMode) {
+                                IconButton(
+                                    onClick = { SpeechTranscriptionRepository.dismiss(message.msgId) },
+                                    modifier = Modifier.testTag("dismiss_audio_transcription_button")
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Close,
+                                        contentDescription = "收起转文字",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = state.text,
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                    }
                 }
             }
             is AudioTranscriptionState.Error -> {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
                     modifier = Modifier
-                        .widthIn(min = 148.dp, max = 248.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .widthIn(min = 160.dp, max = 264.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .testTag("audio_transcription_error")
                         .clickable(enabled = !isSelectionMode) {
                             SpeechTranscriptionRepository.dismiss(message.msgId)
                         }
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Icon(
+                            imageVector = AppIcons.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(15.dp)
+                        )
                         Text(
                             text = state.message,
                             style = MaterialTheme.typography.labelSmall,

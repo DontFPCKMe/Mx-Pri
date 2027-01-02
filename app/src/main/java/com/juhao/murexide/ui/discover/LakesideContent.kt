@@ -99,18 +99,36 @@ import com.juhao.murexide.utils.isYunhuImageUrl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@Composable
+fun rememberLakesideToolbarState(): LakesideToolbarState = remember { LakesideToolbarState() }
+
+class LakesideToolbarState {
+    var showSearchBar by mutableStateOf(false)
+    var excludeCommunity by mutableStateOf(false)
+    var showMineSheet by mutableStateOf(false)
+    var showComposeSheet by mutableStateOf(false)
+    var editingCard by mutableStateOf<LakesideCard?>(null)
+    var showBlacklistDialog by mutableStateOf(false)
+
+    fun requestOpenCompose(card: LakesideCard? = null) {
+        editingCard = card
+        showComposeSheet = true
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LakesideTabContent(
     token: String,
-    contentPadding: PaddingValues
+    contentPadding: PaddingValues,
+    toolbarState: LakesideToolbarState = rememberLakesideToolbarState()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repository = remember { LakesideRepository() }
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0-推荐, 1-群聊, 2-文章/分区, 3-产品
-    var excludeCommunity by remember { mutableStateOf(false) }
+    val excludeCommunity = toolbarState.excludeCommunity
     var cards by remember { mutableStateOf<List<LakesideCard>>(emptyList()) }
     var nextCursor by remember { mutableStateOf("") }
     var hasMore by remember { mutableStateOf(false) }
@@ -121,10 +139,6 @@ fun LakesideTabContent(
     var error by remember { mutableStateOf<String?>(null) }
 
     var selectedCard by remember { mutableStateOf<LakesideCard?>(null) }
-    var showMineSheet by remember { mutableStateOf(false) }
-    var showComposeSheet by remember { mutableStateOf(false) }
-    var editingCard by remember { mutableStateOf<LakesideCard?>(null) }
-    var showBlacklistDialog by remember { mutableStateOf(false) }
 
     suspend fun loadFeed(refresh: Boolean = false, loadMore: Boolean = false) {
         if (token.isBlank()) {
@@ -177,7 +191,7 @@ fun LakesideTabContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CapsuleTabBar(
@@ -186,94 +200,63 @@ fun LakesideTabContent(
                         onTabSelected = { selectedTab = it },
                         modifier = Modifier.testTag("lakeside_category_tabs")
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    AnimatedVisibility(
+                        visible = toolbarState.showSearchBar || keyword.isNotEmpty(),
+                        enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) +
+                            fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
                     ) {
                         OutlinedTextField(
                             value = keyword,
                             onValueChange = { keyword = it },
                             placeholder = { Text("搜索湖畔内容") },
                             singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    AnimatedVisibility(
-                                        visible = keyword.isNotEmpty(),
-                                        enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
-                                        exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.8f)
-                                    ) {
-                                        IconButton(
-                                            onClick = {
-                                                keyword = ""
-                                                scope.launch { loadFeed(refresh = true) }
-                                            },
-                                            modifier = Modifier.testTag("lakeside_search_clear_button")
-                                        ) {
-                                            Icon(AppIcons.Close, contentDescription = "清除搜索")
-                                        }
-                                    }
                                     IconButton(
                                         onClick = { scope.launch { loadFeed(refresh = true) } },
                                         modifier = Modifier.testTag("lakeside_search_button")
                                     ) {
                                         Icon(AppIcons.Search, contentDescription = "搜索")
                                     }
+                                    IconButton(
+                                        onClick = {
+                                            val hadKeyword = keyword.isNotEmpty()
+                                            keyword = ""
+                                            toolbarState.showSearchBar = false
+                                            if (hadKeyword) {
+                                                scope.launch { loadFeed(refresh = true) }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("lakeside_search_clear_button")
+                                    ) {
+                                        Icon(AppIcons.Close, contentDescription = "关闭搜索")
+                                    }
                                 }
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .testTag("lakeside_search_input")
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                editingCard = null
-                                showComposeSheet = true
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("lakeside_publish_button")
-                        ) {
-                            Icon(AppIcons.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("发布")
-                        }
-                        OutlinedButton(
-                            onClick = { showMineSheet = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("lakeside_mine_button")
-                        ) { Text("我的湖畔") }
-                        OutlinedButton(
-                            onClick = { showBlacklistDialog = true },
-                            modifier = Modifier.testTag("lakeside_blacklist_button")
-                        ) { Text("屏蔽名单") }
-                    }
                     AnimatedVisibility(
-                        visible = selectedTab == 0,
+                        visible = excludeCommunity && selectedTab == 0,
                         enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 420f)) +
-                            fadeIn(tween(180)),
-                        exit = shrinkVertically(tween(160)) + fadeOut(tween(140))
+                            fadeIn(tween(160)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(130))
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterChip(
-                                selected = excludeCommunity,
-                                onClick = { excludeCommunity = !excludeCommunity },
-                                label = { Text("屏蔽社区内容") },
-                                leadingIcon = if (excludeCommunity) {
-                                    { Icon(AppIcons.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else null,
-                                modifier = Modifier.testTag("lakeside_exclude_community_chip")
+                                selected = true,
+                                onClick = { toolbarState.excludeCommunity = false },
+                                label = { Text("已屏蔽社区内容") },
+                                trailingIcon = {
+                                    Icon(AppIcons.Close, contentDescription = "取消屏蔽社区内容", modifier = Modifier.size(16.dp))
+                                }
                             )
                         }
                     }
@@ -435,44 +418,43 @@ fun LakesideTabContent(
         }
     }
 
-    if (showMineSheet) {
-        ModalBottomSheet(onDismissRequest = { showMineSheet = false }) {
+    if (toolbarState.showMineSheet) {
+        ModalBottomSheet(onDismissRequest = { toolbarState.showMineSheet = false }) {
             LakesideMineSheet(
                 token = token,
                 repository = repository,
                 onEditCard = { card ->
-                    showMineSheet = false
-                    editingCard = card
-                    showComposeSheet = true
+                    toolbarState.showMineSheet = false
+                    toolbarState.requestOpenCompose(card)
                 },
                 onOpenCard = { card ->
-                    showMineSheet = false
+                    toolbarState.showMineSheet = false
                     openLakesideTarget(context, card)
                 }
             )
         }
     }
 
-    if (showComposeSheet) {
-        ModalBottomSheet(onDismissRequest = { showComposeSheet = false }) {
+    if (toolbarState.showComposeSheet) {
+        ModalBottomSheet(onDismissRequest = { toolbarState.showComposeSheet = false }) {
             LakesideComposeSheet(
                 token = token,
                 repository = repository,
-                initialCard = editingCard,
+                initialCard = toolbarState.editingCard,
                 onDone = {
-                    showComposeSheet = false
-                    editingCard = null
+                    toolbarState.showComposeSheet = false
+                    toolbarState.editingCard = null
                     scope.launch { loadFeed(refresh = true) }
                 }
             )
         }
     }
 
-    if (showBlacklistDialog) {
+    if (toolbarState.showBlacklistDialog) {
         LakesideBlacklistDialog(
             token = token,
             repository = repository,
-            onDismiss = { showBlacklistDialog = false }
+            onDismiss = { toolbarState.showBlacklistDialog = false }
         )
     }
 }
