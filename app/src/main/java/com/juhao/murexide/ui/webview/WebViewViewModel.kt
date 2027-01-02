@@ -14,6 +14,10 @@ data class WebViewUiState(
     val canGoForward: Boolean = false,
     val isLoading: Boolean = true,
     val showMenu: Boolean = false,
+    val blockedAdCount: Int = 0,
+    val injectedScriptCount: Int = 0,
+    val sessionAdBlockOverride: Boolean? = null,
+    val sessionDesktopOverride: Boolean? = null,
     val showJumpDialog: Boolean = false,
     val pendingJumpUrl: String = "",
     val showDownloadDialog: Boolean = false,
@@ -48,7 +52,9 @@ class WebViewViewModel : ViewModel() {
                 url = url ?: it.url,
                 isLoading = true,
                 canGoBack = canGoBack,
-                canGoForward = canGoForward
+                canGoForward = canGoForward,
+                blockedAdCount = 0,
+                injectedScriptCount = 0
             )
         }
     }
@@ -64,6 +70,23 @@ class WebViewViewModel : ViewModel() {
                 isLoading = false
             )
         }
+    }
+
+    fun incrementBlockedAdCount() {
+        _uiState.update { it.copy(blockedAdCount = it.blockedAdCount + 1) }
+    }
+
+    fun addInjectedScriptCount(delta: Int) {
+        if (delta <= 0) return
+        _uiState.update { it.copy(injectedScriptCount = it.injectedScriptCount + delta) }
+    }
+
+    fun toggleSessionAdBlock(currentEffective: Boolean) {
+        _uiState.update { it.copy(sessionAdBlockOverride = !currentEffective) }
+    }
+
+    fun toggleSessionDesktopMode(currentEffective: Boolean) {
+        _uiState.update { it.copy(sessionDesktopOverride = !currentEffective) }
     }
 
     fun onProgressChanged(newProgress: Int) {

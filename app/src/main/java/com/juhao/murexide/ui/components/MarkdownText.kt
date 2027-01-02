@@ -1189,7 +1189,9 @@ private object MarkdownRendererCache {
             normalizeLoosePipeTables(
                 normalizeHeadingSpacing(
                     normalizeSingleTildeStrikethrough(
-                        normalizeHtmlParagraphs(footnoteMarkdown)
+                        normalizeYunhuMarkdownLinks(
+                            normalizeHtmlParagraphs(footnoteMarkdown)
+                        )
                     )
                 )
             )
@@ -1597,11 +1599,107 @@ private fun strippedHeading(line: String): String =
     line.replace(Regex("^#{1,6}\\s+"), "")
 
 private fun openMarkdownLink(context: Context, url: String) {
-    if (com.juhao.murexide.utils.UrlSchemeHandler.isYunhuScheme(url)) {
-        com.juhao.murexide.utils.UrlSchemeHandler.handle(context, url)
+    val normalized = com.juhao.murexide.utils.UrlSchemeHandler.normalizeUrl(url)
+    if (normalized.isEmpty()) return
+    if (com.juhao.murexide.utils.UrlSchemeHandler.isYunhuScheme(normalized)) {
+        com.juhao.murexide.utils.UrlSchemeHandler.handle(context, normalized)
         return
     }
-    BrowserLauncher.open(context, url)
+    BrowserLauncher.open(context, normalized)
+}
+
+private val markdownInlineHtmlAnchorRegex = Regex(
+    """<a\s+[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+private val markdownAngleYunhuRegex = Regex(
+    """<(yunhu://[^\s\u00A0\u200B\u202F<>"]+)>""",
+    RegexOption.IGNORE_CASE
+)
+private val markdownExistingLinkOrBareYunhuRegex = Regex(
+    """(!?\[[^\]\n]*]\([^)\n]*\))|(yunhu://[^\s\u00A0\u200B\u202F"'<>)\]}，。；：！？、】【（）]+)""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun normalizeYunhuMarkdownLinks(markdown: String): String {
+    if (!markdown.contains("yunhu://", ignoreCase = true) &&
+        !markdown.contains("<a ", ignoreCase = true)
+    ) {
+        return markdown
+    }
+
+    val output = StringBuilder(markdown.length + 32)
+    var inFence = false
+
+    markdown.lineSequence().forEachIndexed { index, line ->
+        if (index > 0) output.append('\n')
+
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            output.append(line)
+            inFence = !inFence
+            return@forEachIndexed
+        }
+
+        output.append(if (inFence) line else normalizeYunhuLinksInLine(line))
+    }
+
+    return output.toString()
+}
+
+private fun normalizeYunhuLinksInLine(line: String): String {
+    if (!line.contains("yunhu://", ignoreCase = true) &&
+        !line.contains("<a ", ignoreCase = true)
+    ) {
+        return line
+    }
+
+    // 跳过行内代码片段 (`...`)
+    val parts = line.split('`')
+    return buildString(line.length + 24) {
+        parts.forEachIndexed { idx, part ->
+            if (idx > 0) append('`')
+            if (idx % 2 == 1) {
+                append(part)
+            } else {
+                var processed = part
+                if (processed.contains("<a ", ignoreCase = true)) {
+                    processed = markdownInlineHtmlAnchorRegex.replace(processed) { m ->
+                        val rawHref = com.juhao.murexide.utils.UrlSchemeHandler.normalizeUrl(m.groupValues[1])
+                        val rawLabel = m.groupValues[2]
+                            .replace(Regex("<[^>]+>"), "")
+                            .trim()
+                            .ifEmpty { rawHref }
+                        if (rawHref.isNotEmpty()) "[$rawLabel]($rawHref)" else m.value
+                    }
+                }
+                if (processed.contains("<yunhu://", ignoreCase = true)) {
+                    processed = markdownAngleYunhuRegex.replace(processed) { m ->
+                        val url = com.juhao.murexide.utils.UrlSchemeHandler.normalizeUrl(m.groupValues[1])
+                        "[$url]($url)"
+                    }
+                }
+                if (processed.contains("yunhu://", ignoreCase = true)) {
+                    processed = markdownExistingLinkOrBareYunhuRegex.replace(processed) { m ->
+                        val existingLink = m.groupValues[1]
+                        if (existingLink.isNotEmpty()) {
+                            existingLink
+                        } else {
+                            val raw = m.groupValues[2]
+                            val clean = raw.trimEnd('.', ',', ';', ':', '!', '?')
+                            val trailing = raw.substring(clean.length)
+                            if (clean.length > "yunhu://".length) {
+                                "[$clean]($clean)$trailing"
+                            } else {
+                                raw
+                            }
+                        }
+                    }
+                }
+                append(processed)
+            }
+        }
+    }
 }
 
 private fun injectHighlightMark(markdown: String, keyword: String): String {

@@ -1,6 +1,7 @@
 package com.juhao.murexide.ui.chat.components
 
 import android.content.Context
+import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -10,6 +11,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 data class AudioPlaybackState(
     val messageId: String? = null,
@@ -73,12 +75,25 @@ object AudioPlaybackManager {
             return
         }
 
-        val mediaSource = DefaultMediaSourceFactory(
-            DefaultHttpDataSource.Factory()
-                .setDefaultRequestProperties(buildHeaders(value))
-                .setAllowCrossProtocolRedirects(true)
-        ).createMediaSource(MediaItem.fromUri(value))
-        exoPlayer.setMediaSource(mediaSource)
+        val isRemoteUrl = value.startsWith("http://", ignoreCase = true) ||
+            value.startsWith("https://", ignoreCase = true)
+        if (isRemoteUrl) {
+            val mediaSource = DefaultMediaSourceFactory(
+                DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(buildHeaders(value))
+                    .setAllowCrossProtocolRedirects(true)
+            ).createMediaSource(MediaItem.fromUri(value))
+            exoPlayer.setMediaSource(mediaSource)
+        } else {
+            val localUri = if (value.startsWith("file://", ignoreCase = true) ||
+                value.startsWith("content://", ignoreCase = true)
+            ) {
+                Uri.parse(value)
+            } else {
+                Uri.fromFile(File(value))
+            }
+            exoPlayer.setMediaItem(MediaItem.fromUri(localUri))
+        }
         currentUrl = value
         _state.value = AudioPlaybackState(messageId = messageId, isPlaying = true)
         exoPlayer.prepare()

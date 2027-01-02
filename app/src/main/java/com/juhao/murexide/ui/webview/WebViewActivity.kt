@@ -2,8 +2,6 @@
 
 package com.juhao.murexide.ui.webview
 
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ClipData
@@ -19,6 +17,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -56,22 +55,32 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.juhao.murexide.browser.BrowserAdBlockEngine
+import com.juhao.murexide.browser.BrowserSettings
+import com.juhao.murexide.browser.BrowserStorage
+import com.juhao.murexide.browser.BrowserUserScriptEngine
+import com.juhao.murexide.browser.UserScriptItem
 import com.juhao.murexide.ui.icons.AppIcons
+import com.juhao.murexide.ui.settings.SettingsActivity
 import com.juhao.murexide.ui.theme.MurexideTheme
 import com.juhao.murexide.utils.BrowserLauncher
 import com.juhao.murexide.utils.UrlSchemeHandler
 import com.juhao.murexide.utils.WebDownloadFileResolver
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class WebViewActivity : ComponentActivity() {
     private val viewModel: WebViewViewModel by viewModels()
@@ -137,11 +146,46 @@ fun WebViewScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val browserStorage = remember(context.applicationContext) {
+        BrowserStorage.getInstance(context.applicationContext)
+    }
+    val browserSettings by browserStorage.settings.collectAsStateWithLifecycle()
+    val userScripts by browserStorage.userScripts.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var webView by remember { mutableStateOf<WebView?>(null) }
 
+    val effectiveAdBlock = uiState.sessionAdBlockOverride ?: browserSettings.adBlockEnabled
+    val effectiveDesktop = uiState.sessionDesktopOverride
+        ?: (browserSettings.userAgentMode == BrowserSettings.UA_MODE_DESKTOP)
+
+    // Thread-safe mirrors for WebViewClient callbacks (shouldInterceptRequest runs on IO thread)
+    val pageUrlRef = remember { AtomicReference(initialUrl) }
+    val adBlockEnabledRef = remember { AtomicBoolean(effectiveAdBlock) }
+    val settingsRef = remember { AtomicReference(browserSettings) }
+    val scriptsRef = remember { AtomicReference(userScripts) }
+    val defaultUaRef = remember { AtomicReference<String?>(null) }
+
+    adBlockEnabledRef.set(effectiveAdBlock)
+    settingsRef.set(browserSettings)
+    scriptsRef.set(userScripts)
+
+    LaunchedEffect(Unit) {
+        BrowserAdBlockEngine.ensureInitialized(context.applicationContext)
+    }
+
     LaunchedEffect(initialUrl, initialTitle) {
         viewModel.initialize(initialUrl, initialTitle)
+    }
+
+    // Apply live browser settings updates to active WebView
+    LaunchedEffect(webView, browserSettings, uiState.sessionDesktopOverride) {
+        val wv = webView ?: return@LaunchedEffect
+        val baseUa = defaultUaRef.get() ?: wv.settings.userAgentString.also { defaultUaRef.set(it) }
+        wv.applyBrowserSettings(
+            browserSettings = browserSettings,
+            defaultWebViewUa = baseUa,
+            sessionDesktopOverride = uiState.sessionDesktopOverride
+        )
     }
 
     BackHandler(enabled = uiState.canGoBack) {
@@ -157,26 +201,52 @@ fun WebViewScreen(
         }
     }
 
+    val statusSubtitle = remember(uiState.url, uiState.blockedAdCount, uiState.injectedScriptCount, effectiveAdBlock) {
+        val host = runCatching { Uri.parse(uiState.url).host.orEmpty() }.getOrDefault("")
+        val parts = ArrayList<String>(3)
+        if (host.isNotBlank()) parts.add(host)
+        if (effectiveAdBlock && uiState.blockedAdCount > 0) parts.add("已拦截 ${uiState.blockedAdCount}")
+        if (uiState.injectedScriptCount > 0) parts.add("脚本 ${uiState.injectedScriptCount}")
+        parts.joinToString(" · ")
+    }
+
     Scaffold(
         topBar = {
             Column {
                 TopAppBar(
                     title = {
-                        Text(
-                            text = uiState.title,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = uiState.title,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (statusSubtitle.isNotBlank()) {
+                                Text(
+                                    text = statusSubtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("webview_close_button")
+                        ) {
                             Icon(AppIcons.ArrowBack, contentDescription = "关闭")
                         }
                     },
                     actions = {
                         Box {
-                            IconButton(onClick = { viewModel.setMenuVisible(true) }) {
+                            IconButton(
+                                onClick = { viewModel.setMenuVisible(true) },
+                                modifier = Modifier.testTag("webview_more_button")
+                            ) {
                                 Icon(AppIcons.MoreVert, contentDescription = "更多")
                             }
                             DropdownMenu(
@@ -192,7 +262,52 @@ fun WebViewScreen(
                                     leadingIcon = { Icon(AppIcons.Refresh, null) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("在浏览器中打开") },
+                                    text = {
+                                        val suffix = if (effectiveAdBlock) {
+                                            if (uiState.blockedAdCount > 0) "（已拦截 ${uiState.blockedAdCount}）" else "（已开启）"
+                                        } else {
+                                            "（已关闭）"
+                                        }
+                                        Text("广告拦截$suffix")
+                                    },
+                                    onClick = {
+                                        viewModel.setMenuVisible(false)
+                                        viewModel.toggleSessionAdBlock(effectiveAdBlock)
+                                        webView?.reload()
+                                    },
+                                    leadingIcon = { Icon(AppIcons.Shield, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (effectiveDesktop) "切换回移动版网页" else "切换电脑版网页") },
+                                    onClick = {
+                                        viewModel.setMenuVisible(false)
+                                        val nextDesktop = !effectiveDesktop
+                                        viewModel.toggleSessionDesktopMode(effectiveDesktop)
+                                        webView?.let { wv ->
+                                            val baseUa = defaultUaRef.get() ?: wv.settings.userAgentString
+                                            wv.applyBrowserSettings(
+                                                browserSettings = browserSettings,
+                                                defaultWebViewUa = baseUa,
+                                                sessionDesktopOverride = nextDesktop
+                                            )
+                                            wv.reload()
+                                        }
+                                    },
+                                    leadingIcon = { Icon(AppIcons.LaptopChromebook, null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("内置浏览器设置") },
+                                    onClick = {
+                                        viewModel.setMenuVisible(false)
+                                        context.startActivity(
+                                            Intent(context, SettingsActivity::class.java).putExtra("page", 14)
+                                        )
+                                    },
+                                    leadingIcon = { Icon(AppIcons.Settings, null) }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("在系统浏览器中打开") },
                                     onClick = {
                                         viewModel.setMenuVisible(false)
                                         if (uiState.url.startsWith("http://") || uiState.url.startsWith("https://")) {
@@ -293,30 +408,139 @@ fun WebViewScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        setupWebViewSettings()
+                        val initialDefaultUa = settings.userAgentString
+                        defaultUaRef.set(initialDefaultUa)
+                        applyBrowserSettings(
+                            browserSettings = settingsRef.get(),
+                            defaultWebViewUa = initialDefaultUa,
+                            sessionDesktopOverride = uiState.sessionDesktopOverride
+                        )
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString() ?: return null
+                                if (adBlockEnabledRef.get()) {
+                                    val accept = request.requestHeaders?.get("Accept")
+                                        ?: request.requestHeaders?.get("accept")
+                                    val blocked = BrowserAdBlockEngine.shouldBlock(
+                                        requestUrl = reqUrl,
+                                        pageUrl = pageUrlRef.get(),
+                                        isMainFrame = request.isForMainFrame,
+                                        acceptHeader = accept
+                                    )
+                                    if (blocked) {
+                                        viewModel.incrementBlockedAdCount()
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "utf-8",
+                                            ByteArrayInputStream(ByteArray(0))
+                                        )
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                if (!url.isNullOrBlank()) {
+                                    pageUrlRef.set(url)
+                                }
                                 viewModel.onPageStarted(
                                     url = url,
                                     canGoBack = view?.canGoBack() ?: false,
                                     canGoForward = view?.canGoForward() ?: false
                                 )
+                                val currentSettings = settingsRef.get()
+                                if (view != null && currentSettings.javaScriptEnabled) {
+                                    if (adBlockEnabledRef.get()) {
+                                        BrowserAdBlockEngine.buildCosmeticInjectionJs(url)?.let { cssJs ->
+                                            view.evaluateJavascript(cssJs, null)
+                                        }
+                                    }
+                                    if (currentSettings.forceDarkMode) {
+                                        view.evaluateJavascript(
+                                            BrowserAdBlockEngine.buildForceDarkInjectionJs(),
+                                            null
+                                        )
+                                    }
+                                    if (currentSettings.userScriptsEnabled) {
+                                        val startScripts = BrowserUserScriptEngine.getMatchingScripts(
+                                            scripts = scriptsRef.get(),
+                                            url = url,
+                                            runAtStage = UserScriptItem.RUN_AT_START
+                                        )
+                                        startScripts.forEach { script ->
+                                            view.evaluateJavascript(
+                                                BrowserUserScriptEngine.buildWrappedInjectionJs(script),
+                                                null
+                                            )
+                                        }
+                                        if (startScripts.isNotEmpty()) {
+                                            viewModel.addInjectedScriptCount(startScripts.size)
+                                        }
+                                    }
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!url.isNullOrBlank()) {
+                                    pageUrlRef.set(url)
+                                }
                                 viewModel.onPageFinished(
                                     url = url,
                                     title = view?.title,
                                     canGoBack = view?.canGoBack() ?: false,
                                     canGoForward = view?.canGoForward() ?: false
                                 )
+                                val currentSettings = settingsRef.get()
+                                if (view != null && currentSettings.javaScriptEnabled) {
+                                    if (adBlockEnabledRef.get()) {
+                                        BrowserAdBlockEngine.buildCosmeticInjectionJs(url)?.let { cssJs ->
+                                            view.evaluateJavascript(cssJs, null)
+                                        }
+                                    }
+                                    if (currentSettings.forceDarkMode) {
+                                        view.evaluateJavascript(
+                                            BrowserAdBlockEngine.buildForceDarkInjectionJs(),
+                                            null
+                                        )
+                                    }
+                                    if (currentSettings.userScriptsEnabled) {
+                                        val endScripts = BrowserUserScriptEngine.getMatchingScripts(
+                                            scripts = scriptsRef.get(),
+                                            url = url,
+                                            runAtStage = UserScriptItem.RUN_AT_END
+                                        )
+                                        endScripts.forEach { script ->
+                                            view.evaluateJavascript(
+                                                BrowserUserScriptEngine.buildWrappedInjectionJs(script),
+                                                null
+                                            )
+                                        }
+                                        if (endScripts.isNotEmpty()) {
+                                            viewModel.addInjectedScriptCount(endScripts.size)
+                                        }
+                                    }
+                                }
                             }
 
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val url = request?.url?.toString() ?: return false
-                                if (BrowserLauncher.openInApp(context, url)) return true
-                                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                                if (BrowserLauncher.openInApp(context, url)) {
+                                    if (view?.canGoBack() != true) {
+                                        onBack()
+                                    }
+                                    return true
+                                }
+                                if (!url.startsWith("http://", ignoreCase = true) &&
+                                    !url.startsWith("https://", ignoreCase = true)
+                                ) {
                                     viewModel.requestExternalJump(url)
+                                    return true
+                                }
+                                if (settingsRef.get().doNotTrack && request.isForMainFrame && view != null) {
+                                    view.loadUrl(url, mapOf("DNT" to "1"))
                                     return true
                                 }
                                 return false
@@ -340,7 +564,11 @@ fun WebViewScreen(
                                 referer = this.url
                             )
                         }
-                        loadUrl(initialUrl)
+                        if (settingsRef.get().doNotTrack) {
+                            loadUrl(initialUrl, mapOf("DNT" to "1"))
+                        } else {
+                            loadUrl(initialUrl)
+                        }
                         webView = this
                     }
                 },
@@ -487,23 +715,38 @@ fun WebViewScreen(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun WebView.setupWebViewSettings() {
+private fun WebView.applyBrowserSettings(
+    browserSettings: BrowserSettings,
+    defaultWebViewUa: String,
+    sessionDesktopOverride: Boolean?
+) {
     settings.apply {
-        javaScriptEnabled = true
+        javaScriptEnabled = browserSettings.javaScriptEnabled
         domStorageEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
         useWideViewPort = true
         loadWithOverviewMode = true
         setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
-        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         cacheMode = WebSettings.LOAD_DEFAULT
-        userAgentString = "$userAgentString Murexide"
+        textZoom = browserSettings.textZoom.coerceIn(75, 150)
+        loadsImagesAutomatically = !browserSettings.blockImages
+        blockNetworkImage = browserSettings.blockImages
+        javaScriptCanOpenWindowsAutomatically = !browserSettings.blockPopups
+        setSupportMultipleWindows(false)
+        userAgentString = BrowserSettings.resolveUserAgent(
+            settings = browserSettings,
+            defaultWebViewUa = defaultWebViewUa,
+            sessionDesktopOverride = sessionDesktopOverride
+        )
     }
     try {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(this, true)
+        cookieManager.setAcceptThirdPartyCookies(this, !browserSettings.blockThirdPartyCookies)
     } catch (e: Exception) {
         Log.w("WebViewActivity", "设置CookieManager失败", e)
     }

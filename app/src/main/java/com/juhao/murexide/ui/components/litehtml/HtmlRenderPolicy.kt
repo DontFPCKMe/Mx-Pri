@@ -11,6 +11,7 @@ internal object HtmlRenderPolicy {
             url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("data:image/", ignoreCase = true)
 
-    fun isInternalDeepLink(url: String): Boolean = url.startsWith("yunhu://")
+    fun isInternalDeepLink(url: String): Boolean =
+        url.trim().startsWith("yunhu://", ignoreCase = true)
 }
 

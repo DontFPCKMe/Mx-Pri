@@ -181,9 +181,9 @@ fun SpeechToTextControl(
                 icon = AppIcons.GraphicEq,
                 title = "启用自定义语音转文字 API",
                 subtitle = if (sttEnabled) {
-                    "已启用：语音消息「转文字」与聊天输入「语音转文字」均使用下方自定义 API"
+                    "已启用：语音消息「转文字」与聊天录音「转文字」均使用下方自定义 API"
                 } else {
-                    "未启用：语音消息默认使用云湖官方转文字接口，语音输入使用系统语音识别；开启后统一接入兼容 OpenAI /v1/audio/transcriptions 的自定义 API"
+                    "未启用：默认使用云湖官方通道（语音消息可直接转文字，麦克风录音结束后点击「转文字」即可）；开启后统一接入兼容 OpenAI /v1/audio/transcriptions 的自定义 API"
                 },
                 checked = sttEnabled,
                 onCheckedChange = { checked ->

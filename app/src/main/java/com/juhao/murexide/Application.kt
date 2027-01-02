@@ -147,6 +147,7 @@ class MyApplication : Application(), ImageLoaderFactory {
                 UiState.codeShowDownloadButton.value = startup.codeShowDownloadButton
                 UiState.codeCollapsibleEnabled.value = startup.codeCollapsibleEnabled
                 UiState.codeAutoCollapseLines.intValue = startup.codeAutoCollapseLines
+                UiState.linkPreviewEnabled.value = startup.linkPreviewEnabled
                 LocalCache.initialize(this@MyApplication, applicationScope, startup.cacheEnabled)
                 withContext(Dispatchers.IO) { accountStorage.getCurrentAccount() }
                 val loadedPlugins = withContext(Dispatchers.IO) { plugins.await() }
@@ -398,6 +399,11 @@ class MyApplication : Application(), ImageLoaderFactory {
         applicationScope.launch {
             settingsStorage.codeAutoCollapseLinesFlow.collect { lines ->
                 UiState.codeAutoCollapseLines.intValue = lines
+            }
+        }
+        applicationScope.launch {
+            settingsStorage.linkPreviewEnabledFlow.collect { enabled ->
+                UiState.linkPreviewEnabled.value = enabled
             }
         }
     }

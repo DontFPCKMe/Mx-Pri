@@ -142,6 +142,25 @@
                 <data
                     android:host="alley-detail"
                     android:scheme="yunhu" />
+                <data
+                    android:host="board-detail"
+                    android:scheme="yunhu" />
+                <data
+                    android:host="ba-detail"
+                    android:scheme="yunhu" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="www.yhchat.com"
+                    android:pathPrefix="/c/b/" />
+                <data
+                    android:scheme="https"
+                    android:host="yhchat.com"
+                    android:pathPrefix="/c/b/" />
             </intent-filter>
         </activity>
         <activity
@@ -238,6 +257,8 @@
                       android:host="yhfx.jwznb.com" />
                 <data android:scheme="yunhu"
                       android:host="jwznb.com" />
+                <data android:scheme="yunhu"
+                      android:host="share" />
             </intent-filter>
         </activity>
         <activity

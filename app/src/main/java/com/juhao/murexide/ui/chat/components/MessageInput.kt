@@ -200,7 +200,6 @@ fun MessageInput(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 4.dp)
             .testTag("message_input_container")
     ) {
         CodeAutocompleteFloatingBar(
@@ -235,7 +234,7 @@ fun MessageInput(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (accounts.size > 1) {
@@ -254,7 +253,7 @@ fun MessageInput(
                 enabled = true,
                 textColor = MaterialTheme.colorScheme.onSurface,
                 hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                textSizeSp = MaterialTheme.typography.bodyLarge.fontSize.value,
+                textSizeSp = 15.5f,
                 focusRequester = focusRequester,
                 hintText = placeholder.ifBlank { placeholderForSendType(sendType) },
                 sendType = sendType,
@@ -277,8 +276,13 @@ fun MessageInput(
                 maxLines = 5,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp, max = 140.dp)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .heightIn(min = 36.dp, max = 120.dp)
+                    .padding(
+                        start = if (accounts.size > 1) 4.dp else 12.dp,
+                        end = 4.dp,
+                        top = 6.dp,
+                        bottom = 6.dp
+                    )
                     .testTag("message_input_text_field")
             )
 

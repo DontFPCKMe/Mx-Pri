@@ -13,16 +13,20 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.RequiresApi
+import com.juhao.murexide.data.MessageContent
 import com.juhao.murexide.data.MessageItem
 import com.juhao.murexide.datastore.AccountStorage
 import com.juhao.murexide.datastore.SettingsStorage
 import com.juhao.murexide.network.NetworkClient
+import com.juhao.murexide.utils.QiniuUploader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -146,12 +150,138 @@ object SpeechTranscriptionRepository {
         )
     }
 
-    suspend fun transcribeLocalAudioFile(context: Context, audioFile: File): String {
-        val config = loadCustomSttConfig(context)
-        if (!config.enabled || config.url.isBlank()) {
-            throw IllegalStateException("未启用或未配置自定义语音转文字 API")
+    suspend fun transcribeLocalAudioFile(
+        context: Context,
+        audioFile: File,
+        audioSeconds: Int = 1,
+        onPartialText: (String) -> Unit = {}
+    ): String {
+        if (!audioFile.exists() || audioFile.length() <= 0L) {
+            throw IllegalStateException("录音文件为空，无法转写")
         }
-        return transcribeAudioFileWithCustomApi(audioFile, config)
+        val appContext = context.applicationContext
+        val config = loadCustomSttConfig(appContext)
+        if (config.enabled && config.url.isNotBlank()) {
+            return transcribeAudioFileWithCustomApi(audioFile, config)
+        }
+        return transcribeLocalAudioFileWithOfficialChannel(
+            context = appContext,
+            audioFile = audioFile,
+            audioSeconds = audioSeconds.coerceAtLeast(1),
+            onPartialText = onPartialText
+        )
+    }
+
+    private suspend fun transcribeLocalAudioFileWithOfficialChannel(
+        context: Context,
+        audioFile: File,
+        audioSeconds: Int,
+        onPartialText: (String) -> Unit
+    ): String {
+        val accountStorage = AccountStorage.getInstance(context)
+        val token = accountStorage.getCurrentToken().orEmpty()
+        val currentUserId = accountStorage.getCurrentUserId().orEmpty()
+
+        var yunhuError: Throwable? = null
+        if (token.isNotBlank() && currentUserId.isNotBlank()) {
+            try {
+                return transcribeLocalAudioViaYunhuOfficial(
+                    context = context,
+                    token = token,
+                    currentUserId = currentUserId,
+                    audioFile = audioFile,
+                    audioSeconds = audioSeconds,
+                    onPartialText = onPartialText
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                yunhuError = e
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val androidFallback = runCatching {
+                transcribeLocalFileWithAndroidAudioSource(context, audioFile)
+            }.getOrNull()
+            if (!androidFallback.isNullOrBlank()) {
+                return androidFallback
+            }
+        }
+
+        if (yunhuError != null) {
+            throw yunhuError
+        }
+        throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义语音转文字 API")
+    }
+
+    private suspend fun transcribeLocalAudioViaYunhuOfficial(
+        context: Context,
+        token: String,
+        currentUserId: String,
+        audioFile: File,
+        audioSeconds: Int,
+        onPartialText: (String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val uploader = QiniuUploader(
+            context = context,
+            userToken = token,
+            uploadType = QiniuUploader.UPLOAD_TYPE_AUDIO
+        )
+        val uploadResp = uploader.upload(audioFile.absolutePath).getOrElse { err ->
+            throw IllegalStateException("录音上传失败：${err.message ?: "请检查网络"}")
+        }
+
+        val messageRepository = MessageRepository()
+        val content = MessageContent(
+            audio = uploadResp.key,
+            audioTime = audioSeconds,
+            text = "",
+            media = uploadResp.toMessageMedia()
+        )
+        val tempMsgId = messageRepository.sendMessage(
+            token = token,
+            chatId = currentUserId,
+            chatType = 1,
+            content = content,
+            contentType = MessageItem.CONTENT_TYPE_AUDIO
+        ).getOrElse { err ->
+            throw IllegalStateException("官方语音转文字通道请求失败：${err.message ?: "请稍后重试"}")
+        }
+
+        try {
+            try {
+                transcribeWithYunhuOfficialApi(
+                    token = token,
+                    chatType = 1,
+                    chatId = currentUserId,
+                    msgId = tempMsgId,
+                    onPartialText = onPartialText
+                )
+            } catch (firstErr: CancellationException) {
+                throw firstErr
+            } catch (_: Exception) {
+                delay(350L)
+                transcribeWithYunhuOfficialApi(
+                    token = token,
+                    chatType = 1,
+                    chatId = currentUserId,
+                    msgId = tempMsgId,
+                    onPartialText = onPartialText
+                )
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching {
+                    messageRepository.recallMessage(
+                        token = token,
+                        msgId = tempMsgId,
+                        chatId = currentUserId,
+                        chatType = 1
+                    )
+                }.let { }
+            }
+        }
     }
 
     fun cancelTranscription(msgId: String) {
@@ -552,6 +682,20 @@ object SpeechTranscriptionRepository {
         context: Context,
         audioUrl: String
     ): String {
+        val downloadedFile = File.createTempFile("yh_voice_", ".m4a", context.cacheDir)
+        return try {
+            downloadAudioToFile(audioUrl, downloadedFile)
+            transcribeLocalFileWithAndroidAudioSource(context, downloadedFile)
+        } finally {
+            runCatching { downloadedFile.delete() }.let { }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private suspend fun transcribeLocalFileWithAndroidAudioSource(
+        context: Context,
+        audioFile: File
+    ): String {
         val isOnDevice = runCatching {
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         }.getOrDefault(false)
@@ -563,11 +707,9 @@ object SpeechTranscriptionRepository {
             throw IllegalStateException("当前系统未安装支持音频转写的官方语音识别服务")
         }
 
-        val downloadedFile = File.createTempFile("yh_voice_", ".m4a", context.cacheDir)
         var decodedPcm: DecodedPcmInfo? = null
         try {
-            downloadAudioToFile(audioUrl, downloadedFile)
-            decodedPcm = decodeAudioToMono16BitPcm(context, downloadedFile)
+            decodedPcm = decodeAudioToMono16BitPcm(context, audioFile)
             if (decodedPcm.byteCount <= 0L) {
                 throw IllegalStateException("语音音频内容为空，无法转写")
             }
@@ -598,7 +740,6 @@ object SpeechTranscriptionRepository {
 
             throw IllegalStateException("未识别出有效文字内容")
         } finally {
-            runCatching { downloadedFile.delete() }.let { }
             runCatching { decodedPcm?.pcmFile?.delete() }.let { }
         }
     }

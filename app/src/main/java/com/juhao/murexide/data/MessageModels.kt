@@ -310,6 +310,15 @@ data class MentionToken(
         get() = "@$displayName"
 }
 
+enum class VoiceRecordingPhase {
+    IDLE,
+    RECORDING,
+    RECORDED,
+    TRANSCRIBING,
+    TRANSCRIBED,
+    ERROR
+}
+
 data class ChatUiState(
     val messages: List<MessageItem> = emptyList(),
     val isLoading: Boolean = false,
@@ -332,6 +341,10 @@ data class ChatUiState(
     val uploadImagePath: String? = null,
     val isRecordingVoice: Boolean = false,
     val voiceRecordingSeconds: Int = 0,
+    val voiceRecordingPhase: VoiceRecordingPhase = VoiceRecordingPhase.IDLE,
+    val recordedVoicePath: String? = null,
+    val voiceTranscriptionText: String = "",
+    val voiceTranscriptionError: String? = null,
     val selectionMode: Boolean = false,
     val selectedMessages: Set<MessageItem> = emptySet(),
     val downloadedFiles: Set<String> = emptySet(),

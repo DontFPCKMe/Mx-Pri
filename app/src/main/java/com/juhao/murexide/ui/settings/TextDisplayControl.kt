@@ -76,6 +76,8 @@ fun TextDisplayControl(
         .collectAsStateWithLifecycle(initialValue = UiState.codeCollapsibleEnabled.value)
     val codeAutoCollapseLines by settingsStorage.codeAutoCollapseLinesFlow
         .collectAsStateWithLifecycle(initialValue = UiState.codeAutoCollapseLines.intValue)
+    val linkPreviewEnabled by settingsStorage.linkPreviewEnabledFlow
+        .collectAsStateWithLifecycle(initialValue = UiState.linkPreviewEnabled.value)
 
     val allIds = remember(codeCollapsibleEnabled) {
         buildList {
@@ -89,6 +91,8 @@ fun TextDisplayControl(
             if (codeCollapsibleEnabled) {
                 add("text_display_auto_collapse")
             }
+            add("header_link_preview")
+            add("text_display_link_preview")
         }
     }
 
@@ -219,6 +223,27 @@ fun TextDisplayControl(
                     highlightId = highlightId
                 )
             }
+        }
+
+        item(key = "header_link_preview") {
+            SettingsGroupHeader("外链与内链解析")
+        }
+
+        item(key = "text_display_link_preview") {
+            SettingsSwitchItem(
+                icon = AppIcons.Link,
+                title = "内置原生外链解析",
+                subtitle = "自动解析消息中的网页外链与 yunhu:// 内链，展示原生预览卡片",
+                checked = linkPreviewEnabled,
+                onCheckedChange = { checked ->
+                    UiState.linkPreviewEnabled.value = checked
+                    scope.launch { settingsStorage.setLinkPreviewEnabled(checked) }
+                },
+                isTop = true,
+                isBottom = true,
+                id = "text_display_link_preview",
+                highlightId = highlightId
+            )
         }
     }
 }

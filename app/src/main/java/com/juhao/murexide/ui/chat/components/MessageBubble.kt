@@ -1129,19 +1129,41 @@ private fun MessageContentRouter(
                     isDownloaded = isDownloaded
                 )
             } else {
-                MessageText(
-                    text = message.content,
-                    bodyStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                    trailingReserveWidthPx = textReserveWidthPx
-                )
+                Column {
+                    MessageText(
+                        text = message.content,
+                        bodyStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        trailingReserveWidthPx = textReserveWidthPx
+                    )
+                    MessageLinkPreviewSection(
+                        content = message.content,
+                        isMarkdown = false,
+                        isMine = isMine,
+                        hideImages = hideImages,
+                        isSelectionMode = isSelectionMode,
+                        onSelectionClick = onSelectionClick,
+                        bottomClearance = if (message.buttons.isEmpty()) 16.dp else 2.dp
+                    )
+                }
             }
         }
 
-        MessageItem.CONTENT_TYPE_MARKDOWN -> MarkdownContent(
-            text = message.content + reserve,
-            isSelected = isSelected,
-            onMarkdownImageClick = onMarkdownImageClick
-        )
+        MessageItem.CONTENT_TYPE_MARKDOWN -> Column {
+            MarkdownContent(
+                text = message.content + reserve,
+                isSelected = isSelected,
+                onMarkdownImageClick = onMarkdownImageClick
+            )
+            MessageLinkPreviewSection(
+                content = message.content,
+                isMarkdown = true,
+                isMine = isMine,
+                hideImages = hideImages,
+                isSelectionMode = isSelectionMode,
+                onSelectionClick = onSelectionClick,
+                bottomClearance = if (message.buttons.isEmpty()) 16.dp else 2.dp
+            )
+        }
 
         MessageItem.CONTENT_TYPE_HTML -> HtmlContent(
             text = message.content + reserve,

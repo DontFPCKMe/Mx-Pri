@@ -26,7 +26,8 @@ val SettingsPageTitles: Map<Int, String> = mapOf(
     10 to "开发者选项",
     11 to "应用字体",
     12 to "文本显示",
-    13 to "语音转文字设置"
+    13 to "语音转文字设置",
+    14 to "内置浏览器设置"
 )
 
 val AllSettingsIndex: List<SettingsItemSpec> = listOf(
@@ -93,6 +94,22 @@ val AllSettingsIndex: List<SettingsItemSpec> = listOf(
     SettingsItemSpec("text_display_download_button", 12, "文本显示", "显示代码块下载按钮", AppIcons.Download),
     SettingsItemSpec("text_display_collapsible", 12, "文本显示", "支持折叠代码块", AppIcons.ExpandLess),
     SettingsItemSpec("text_display_auto_collapse", 12, "文本显示", "长代码块自动折叠", AppIcons.ExpandMore),
+    SettingsItemSpec("text_display_link_preview", 12, "文本显示", "内置原生外链解析", AppIcons.Link),
+
+    SettingsItemSpec("browser_use_builtin", 14, "内置浏览器", "优先使用内置浏览器", AppIcons.Explore),
+    SettingsItemSpec("browser_javascript", 14, "内置浏览器", "启用 JavaScript", AppIcons.Code),
+    SettingsItemSpec("browser_ua", 14, "内置浏览器", "浏览器标识 (User-Agent)", AppIcons.LaptopChromebook),
+    SettingsItemSpec("browser_text_zoom", 14, "内置浏览器", "网页文字缩放", AppIcons.TextFields),
+    SettingsItemSpec("browser_block_images", 14, "内置浏览器", "无图省流模式", AppIcons.ImageNotSupported),
+    SettingsItemSpec("browser_force_dark", 14, "内置浏览器", "强制深色网页", AppIcons.DarkMode),
+    SettingsItemSpec("browser_block_popups", 14, "内置浏览器", "拦截网页弹窗", AppIcons.Shield),
+    SettingsItemSpec("browser_block_3p_cookies", 14, "内置浏览器", "阻止第三方 Cookie", AppIcons.Security),
+    SettingsItemSpec("browser_dnt", 14, "内置浏览器", "发送请勿追踪 (DNT)", AppIcons.VisibilityOff),
+    SettingsItemSpec("browser_clear_data", 14, "内置浏览器", "清除缓存与 Cookie", AppIcons.Delete),
+    SettingsItemSpec("browser_adblock_enable", 14, "内置浏览器", "启用 AdGuard 广告拦截", AppIcons.Shield),
+    SettingsItemSpec("browser_adblock_import", 14, "内置浏览器", "导入网络 AdGuard 广告拦截规则", AppIcons.CloudDownload),
+    SettingsItemSpec("browser_userscript_enable", 14, "内置浏览器", "启用油猴脚本 (UserScript)", AppIcons.Code),
+    SettingsItemSpec("browser_userscript_import", 14, "内置浏览器", "导入油猴脚本 (.user.js)", AppIcons.CloudDownload),
 
     SettingsItemSpec("update_channel", 4, "更新", "更新频道", AppIcons.List),
     SettingsItemSpec("update_auto_check", 4, "更新", "自动检查更新", AppIcons.Refresh),

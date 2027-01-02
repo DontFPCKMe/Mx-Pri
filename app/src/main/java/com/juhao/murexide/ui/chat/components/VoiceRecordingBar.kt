@@ -1,9 +1,5 @@
 package com.juhao.murexide.ui.chat.components
 
-import android.os.Build
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.SpeechRecognizer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -37,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,39 +43,399 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.juhao.murexide.data.VoiceRecordingPhase
 import com.juhao.murexide.ui.icons.AppIcons
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
+
+private const val RECORDED_PREVIEW_PLAYBACK_ID = "__recorded_voice_preview__"
 
 @Composable
 fun VoiceRecordingBar(
+    phase: VoiceRecordingPhase,
     seconds: Int,
+    recordedVoicePath: String? = null,
+    transcriptionText: String = "",
+    transcriptionError: String? = null,
+    useCustomSttApi: Boolean = false,
+    canSendVoice: Boolean = true,
+    onFinishRecording: () -> Unit,
+    onTranscribeRecorded: () -> Unit,
+    onCancelTranscription: () -> Unit,
+    onInsertTranscribedText: (String) -> Unit,
+    onSendTranscribedText: (String) -> Unit,
     onCancel: () -> Unit,
     onSend: () -> Unit,
     onPickVoiceFile: () -> Unit = {},
-    onSwitchToLiveDictation: (() -> Unit)? = null,
     modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isPreviewPlaying by remember {
+        AudioPlaybackManager.state
+            .map { it.messageId == RECORDED_PREVIEW_PLAYBACK_ID && it.isPlaying }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+
+    val scrollState = rememberScrollState()
+    LaunchedEffect(transcriptionText) {
+        if (transcriptionText.isNotBlank()) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    val channelLabel = if (useCustomSttApi) "自定义 API" else "官方通道"
+    val showPreviewCard = phase == VoiceRecordingPhase.TRANSCRIBING ||
+        phase == VoiceRecordingPhase.TRANSCRIBED ||
+        phase == VoiceRecordingPhase.ERROR
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .testTag("voice_recording_bar"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        AnimatedVisibility(
+            visible = showPreviewCard,
+            enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+        ) {
+            when (phase) {
+                VoiceRecordingPhase.TRANSCRIBING -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_recording_transcribing_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "正在通过${channelLabel}转文字…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (transcriptionText.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 96.dp)
+                                        .verticalScroll(scrollState)
+                                ) {
+                                    Text(
+                                        text = transcriptionText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VoiceRecordingPhase.TRANSCRIBED -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_recording_transcribed_card")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 40.dp, max = 108.dp)
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = transcriptionText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                VoiceRecordingPhase.ERROR -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_recording_error_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = transcriptionError?.takeIf { it.isNotBlank() } ?: "语音转文字失败",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 6.dp),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = onTranscribeRecorded,
+                                modifier = Modifier.testTag("voice_recording_retry_transcribe_button")
+                            ) {
+                                Text("重试")
+                            }
+                        }
+                    }
+                }
+
+                else -> Unit
+            }
+        }
+
+        AnimatedContent(
+            targetState = phase,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            label = "voice_recording_controls_phase"
+        ) { currentPhase ->
+            when (currentPhase) {
+                VoiceRecordingPhase.RECORDING -> {
+                    RecordingControlsRow(
+                        seconds = seconds,
+                        canSendVoice = canSendVoice,
+                        onFinishRecording = onFinishRecording,
+                        onPickVoiceFile = onPickVoiceFile,
+                        onCancel = onCancel,
+                        onSend = onSend
+                    )
+                }
+
+                VoiceRecordingPhase.RECORDED,
+                VoiceRecordingPhase.ERROR -> {
+                    RecordedReviewControlsRow(
+                        seconds = seconds,
+                        isPreviewPlaying = isPreviewPlaying,
+                        canPreview = !recordedVoicePath.isNullOrBlank(),
+                        canSendVoice = canSendVoice,
+                        onTogglePreview = {
+                            recordedVoicePath?.let { path ->
+                                AudioPlaybackManager.toggle(
+                                    context = context,
+                                    messageId = RECORDED_PREVIEW_PLAYBACK_ID,
+                                    url = path
+                                )
+                            }
+                        },
+                        onTranscribe = onTranscribeRecorded,
+                        onCancel = onCancel,
+                        onSend = onSend
+                    )
+                }
+
+                VoiceRecordingPhase.TRANSCRIBING -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(start = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MiniLiveWaveform(
+                            active = true,
+                            rmsDb = 6f,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "语音转文字",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${formatVoiceDuration(seconds)} · ${channelLabel}识别中",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onCancelTranscription,
+                            modifier = Modifier.testTag("voice_recording_cancel_transcribe_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Close,
+                                contentDescription = "取消转文字",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (canSendVoice) {
+                            FilledIconButton(
+                                onClick = onSend,
+                                modifier = Modifier.testTag("voice_recording_send_audio_during_stt_button")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Send,
+                                    contentDescription = "直接发送原语音",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                VoiceRecordingPhase.TRANSCRIBED -> {
+                    val trimmedText = transcriptionText.trim()
+                    val hasText = trimmedText.isNotEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(start = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "识别完成",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "${formatVoiceDuration(seconds)} · $channelLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (canSendVoice) {
+                            IconButton(
+                                onClick = onSend,
+                                modifier = Modifier.testTag("voice_transcribed_send_audio_button")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.Mic,
+                                    contentDescription = "发送原语音",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onCancel,
+                            modifier = Modifier.testTag("voice_transcribed_cancel_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Close,
+                                contentDescription = "取消",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { if (hasText) onInsertTranscribedText(trimmedText) },
+                            enabled = hasText,
+                            modifier = Modifier.testTag("voice_transcribed_insert_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Edit,
+                                contentDescription = "填入输入框编辑",
+                                modifier = Modifier.size(20.dp),
+                                tint = if (hasText) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                }
+                            )
+                        }
+                        FilledIconButton(
+                            onClick = { if (hasText) onSendTranscribedText(trimmedText) },
+                            enabled = hasText,
+                            modifier = Modifier.testTag("voice_transcribed_send_text_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Send,
+                                contentDescription = "发送识别文字",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                VoiceRecordingPhase.IDLE -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingControlsRow(
+    seconds: Int,
+    canSendVoice: Boolean,
+    onFinishRecording: () -> Unit,
+    onPickVoiceFile: () -> Unit,
+    onCancel: () -> Unit,
+    onSend: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "voice_recording_dot")
     val dotAlpha by infiniteTransition.animateFloat(
@@ -92,11 +449,10 @@ fun VoiceRecordingBar(
     )
 
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
-            .testTag("voice_recording_bar"),
+            .padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -114,56 +470,70 @@ fun VoiceRecordingBar(
                 maxLines = 1
             )
             Text(
-                text = formatVoiceDuration(seconds),
-                style = MaterialTheme.typography.titleMedium,
+                text = "${formatVoiceDuration(seconds)} · 结束后可转文字",
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (onSwitchToLiveDictation != null) {
-                Surface(
-                    onClick = onSwitchToLiveDictation,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("voice_recording_switch_to_stt")
+            Surface(
+                onClick = onFinishRecording,
+                enabled = seconds > 0,
+                shape = CircleShape,
+                color = if (seconds > 0) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("voice_recording_finish_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.GraphicEq,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Text(
-                            text = "转文字",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            maxLines = 1
-                        )
-                    }
+                    Icon(
+                        imageVector = AppIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = if (seconds > 0) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        }
+                    )
+                    Text(
+                        text = "结束",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (seconds > 0) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        },
+                        maxLines = 1
+                    )
                 }
             }
-            IconButton(
-                onClick = onPickVoiceFile,
-                modifier = Modifier.testTag("voice_recording_pick_file_button")
-            ) {
-                Icon(
-                    AppIcons.AudioFile,
-                    contentDescription = "选择音频文件",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (canSendVoice) {
+                IconButton(
+                    onClick = onPickVoiceFile,
+                    modifier = Modifier.testTag("voice_recording_pick_file_button")
+                ) {
+                    Icon(
+                        AppIcons.AudioFile,
+                        contentDescription = "选择音频文件",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             IconButton(
                 onClick = onCancel,
@@ -176,495 +546,120 @@ fun VoiceRecordingBar(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            FilledIconButton(
-                onClick = onSend,
-                enabled = seconds > 0,
-                modifier = Modifier.testTag("voice_recording_send_button")
-            ) {
-                Icon(
-                    AppIcons.Send,
-                    contentDescription = "发送语音",
-                    modifier = Modifier.size(20.dp)
-                )
+            if (canSendVoice) {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = seconds > 0,
+                    modifier = Modifier.testTag("voice_recording_send_button")
+                ) {
+                    Icon(
+                        AppIcons.Send,
+                        contentDescription = "发送语音",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-fun LiveVoiceDictationBar(
-    canSwitchToVoiceRecord: Boolean = true,
-    onSwitchToVoiceRecord: () -> Unit = {},
+private fun RecordedReviewControlsRow(
+    seconds: Int,
+    isPreviewPlaying: Boolean,
+    canPreview: Boolean,
+    canSendVoice: Boolean,
+    onTogglePreview: () -> Unit,
+    onTranscribe: () -> Unit,
     onCancel: () -> Unit,
-    onInsertText: (String) -> Unit,
-    onSendText: (String) -> Unit,
-    onFallbackSystemRecognizer: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onSend: () -> Unit
 ) {
-    val context = LocalContext.current
-    var committedText by remember { mutableStateOf("") }
-    var partialText by remember { mutableStateOf("") }
-    var isListening by remember { mutableStateOf(false) }
-    var isPausedByUser by remember { mutableStateOf(false) }
-    var isUnavailable by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("正在启动实时语音识别…") }
-    var isErrorStatus by remember { mutableStateOf(false) }
-    var rmsDb by remember { mutableFloatStateOf(0f) }
-    var restartSignal by remember { mutableIntStateOf(0) }
-
-    val recognizerHolder = remember { mutableStateOf<SpeechRecognizer?>(null) }
-
-    val isOnDeviceAvailable = remember(context) {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-    }
-    val isDirectAvailable = remember(context, isOnDeviceAvailable) {
-        isOnDeviceAvailable ||
-            runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
-    }
-
-    fun appendRecognizedChunk(chunk: String) {
-        val clean = chunk.trim()
-        if (clean.isEmpty()) return
-        committedText = if (committedText.isBlank()) {
-            clean
-        } else {
-            val prev = committedText.trimEnd()
-            val needsSpace = prev.lastOrNull()?.let { it.isLetterOrDigit() && it.code < 128 } == true &&
-                clean.firstOrNull()?.let { it.isLetterOrDigit() && it.code < 128 } == true
-            if (needsSpace) "$prev $clean" else "$prev$clean"
-        }
-    }
-
-    fun startListeningNow() {
-        val recognizer = recognizerHolder.value
-        if (recognizer == null || !isDirectAvailable) {
-            isUnavailable = true
-            isListening = false
-            isErrorStatus = false
-            statusText = "设备暂不支持内置实时转写，可使用系统识别"
-            return
-        }
-        runCatching {
-            partialText = ""
-            isErrorStatus = false
-            isPausedByUser = false
-            statusText = "请说话，正在实时转文字…"
-            recognizer.cancel()
-            recognizer.startListening(buildOfficialRecognizeSpeechIntent())
-            isListening = true
-        }.onFailure {
-            isListening = false
-            isUnavailable = true
-            isErrorStatus = true
-            statusText = "实时识别启动失败，可改用系统识别"
-        }
-    }
-
-    fun pauseListeningNow() {
-        isPausedByUser = true
-        isListening = false
-        rmsDb = 0f
-        if (partialText.isNotBlank()) {
-            appendRecognizedChunk(partialText)
-            partialText = ""
-        }
-        runCatching { recognizerHolder.value?.stopListening() }
-        statusText = "已暂停聆听，点击麦克风继续说话"
-        isErrorStatus = false
-    }
-
-    fun stopAndRelease() {
-        isPausedByUser = true
-        isListening = false
-        rmsDb = 0f
-        runCatching { recognizerHolder.value?.cancel() }
-    }
-
-    val currentStartListening by rememberUpdatedState(::startListeningNow)
-
-    LaunchedEffect(restartSignal) {
-        if (restartSignal == 0) return@LaunchedEffect
-        delay(260L)
-        if (!isPausedByUser && !isUnavailable) {
-            currentStartListening()
-        }
-    }
-
-    DisposableEffect(isDirectAvailable, isOnDeviceAvailable) {
-        if (!isDirectAvailable) {
-            isUnavailable = true
-            statusText = "设备暂不支持内置实时转写，可使用系统识别"
-            onDispose { }
-        } else {
-            val recognizer = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isOnDeviceAvailable) {
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                } else {
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                }
-            }.getOrNull()
-
-            recognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    isListening = true
-                    isErrorStatus = false
-                    statusText = "请开始说话…"
-                }
-
-                override fun onBeginningOfSpeech() {
-                    isListening = true
-                    isErrorStatus = false
-                    statusText = "正在实时识别…"
-                }
-
-                override fun onRmsChanged(rmsdB: Float) {
-                    rmsDb = rmsdB.coerceIn(0f, 12f)
-                }
-
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    rmsDb = 0f
-                    if (!isPausedByUser) {
-                        statusText = "正在整理文字…"
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val live = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        .orEmpty()
-                        .firstOrNull { it.isNotBlank() }
-                        .orEmpty()
-                        .trim()
-                    if (live.isNotEmpty()) {
-                        partialText = live
-                        statusText = "正在实时识别…"
-                        isErrorStatus = false
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    isListening = false
-                    rmsDb = 0f
-                    val best = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        .orEmpty()
-                        .firstOrNull { it.isNotBlank() }
-                        .orEmpty()
-                        .trim()
-                    if (best.isNotEmpty()) {
-                        appendRecognizedChunk(best)
-                    } else if (partialText.isNotBlank()) {
-                        appendRecognizedChunk(partialText)
-                    }
-                    partialText = ""
-                    if (!isPausedByUser) {
-                        statusText = "继续说话可自动追加…"
-                        restartSignal += 1
-                    } else {
-                        statusText = "已暂停聆听"
-                    }
-                }
-
-                override fun onError(error: Int) {
-                    isListening = false
-                    rmsDb = 0f
-                    if (partialText.isNotBlank()) {
-                        appendRecognizedChunk(partialText)
-                        partialText = ""
-                    }
-                    if (isPausedByUser) return
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            statusText = "等待语音输入…"
-                            isErrorStatus = false
-                            restartSignal += 1
-                        }
-                        SpeechRecognizer.ERROR_NETWORK,
-                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                            isErrorStatus = true
-                            statusText = "网络异常，点击麦克风重试"
-                            isPausedByUser = true
-                        }
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            statusText = "识别服务繁忙，正在重试…"
-                            isErrorStatus = false
-                            restartSignal += 1
-                        }
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                            isErrorStatus = true
-                            statusText = "未授予麦克风权限"
-                            isPausedByUser = true
-                        }
-                        else -> {
-                            isUnavailable = true
-                            isErrorStatus = false
-                            statusText = "内置识别暂不可用，可切换系统识别"
-                        }
-                    }
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-
-            recognizerHolder.value = recognizer
-            if (recognizer != null) {
-                currentStartListening()
-            } else {
-                isUnavailable = true
-                statusText = "设备暂不支持内置实时转写，可使用系统识别"
-            }
-
-            onDispose {
-                runCatching {
-                    recognizer?.cancel()
-                    recognizer?.destroy()
-                }
-                recognizerHolder.value = null
-            }
-        }
-    }
-
-    val combinedText = remember(committedText, partialText) {
-        buildString {
-            val base = committedText.trim()
-            val live = partialText.trim()
-            if (base.isNotEmpty()) append(base)
-            if (live.isNotEmpty()) {
-                if (isNotEmpty()) {
-                    val needsSpace = base.lastOrNull()?.let { it.isLetterOrDigit() && it.code < 128 } == true &&
-                        live.firstOrNull()?.let { it.isLetterOrDigit() && it.code < 128 } == true
-                    if (needsSpace) append(' ')
-                }
-                append(live)
-            }
-        }
-    }
-    val hasRecognizedText = combinedText.isNotBlank()
-    val scrollState = rememberScrollState()
-
-    LaunchedEffect(combinedText) {
-        scrollState.animateScrollTo(scrollState.maxValue)
-    }
-
-    Column(
-        modifier = modifier
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag("live_voice_dictation_bar"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .heightIn(min = 52.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // Real-time transcription preview surface
-        AnimatedVisibility(
-            visible = hasRecognizedText || isUnavailable,
-            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
+        IconButton(
+            onClick = onTogglePreview,
+            enabled = canPreview,
+            modifier = Modifier.testTag("voice_recorded_preview_play_button")
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(
-                    width = 0.75.dp,
-                    color = if (isListening) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    }
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (hasRecognizedText) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 38.dp, max = 104.dp)
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            text = buildAnnotatedString {
-                                if (committedText.isNotBlank()) {
-                                    append(committedText.trim())
-                                }
-                                if (partialText.isNotBlank()) {
-                                    if (committedText.isNotBlank()) append(" ")
-                                    withStyle(
-                                        SpanStyle(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                                        )
-                                    ) {
-                                        append(partialText.trim())
-                                    }
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                } else if (isUnavailable) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        TextButton(
-                            onClick = {
-                                stopAndRelease()
-                                onFallbackSystemRecognizer()
-                            },
-                            modifier = Modifier.testTag("live_dictation_system_fallback_button")
-                        ) {
-                            Text("系统识别")
-                        }
-                    }
-                }
-            }
+            Icon(
+                imageVector = if (isPreviewPlaying) AppIcons.Pause else AppIcons.PlayArrow,
+                contentDescription = if (isPreviewPlaying) "暂停试听" else "试听录音",
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
-
-        // Control row with live waveform + actions
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "录音已结束",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = formatVoiceDuration(seconds),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            MiniLiveWaveform(
-                active = isListening,
-                rmsDb = rmsDb,
-                modifier = Modifier.padding(start = 6.dp, end = 8.dp)
-            )
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "实时语音转文字",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isErrorStatus) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (canSwitchToVoiceRecord) {
-                IconButton(
-                    onClick = {
-                        stopAndRelease()
-                        onSwitchToVoiceRecord()
-                    },
-                    modifier = Modifier.testTag("live_dictation_switch_to_voice")
+            Surface(
+                onClick = onTranscribe,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("voice_recorded_transcribe_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = AppIcons.Mic,
-                        contentDescription = "切换为录制语音消息",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = AppIcons.GraphicEq,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "转文字",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1
                     )
                 }
             }
-
-            if (!isUnavailable) {
-                IconButton(
-                    onClick = {
-                        if (isListening) pauseListeningNow() else startListeningNow()
-                    },
-                    modifier = Modifier.testTag("live_dictation_toggle_listen")
-                ) {
-                    AnimatedContent(
-                        targetState = isListening,
-                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(120)) },
-                        label = "live_dictation_listen_icon"
-                    ) { active ->
-                        Icon(
-                            imageVector = if (active) AppIcons.Pause else AppIcons.GraphicEq,
-                            contentDescription = if (active) "暂停识别" else "继续说话",
-                            modifier = Modifier.size(20.dp),
-                            tint = if (active) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
-            }
-
             IconButton(
-                onClick = {
-                    stopAndRelease()
-                    onCancel()
-                },
-                modifier = Modifier.testTag("live_dictation_cancel_button")
+                onClick = onCancel,
+                modifier = Modifier.testTag("voice_recorded_cancel_button")
             ) {
                 Icon(
-                    imageVector = AppIcons.Close,
-                    contentDescription = "取消语音转文字",
+                    AppIcons.Close,
+                    contentDescription = "删除录音",
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            IconButton(
-                onClick = {
-                    val result = combinedText.trim()
-                    if (result.isNotEmpty()) {
-                        stopAndRelease()
-                        onInsertText(result)
-                    }
-                },
-                enabled = hasRecognizedText,
-                modifier = Modifier.testTag("live_dictation_insert_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Edit,
-                    contentDescription = "填入输入框编辑",
-                    modifier = Modifier.size(20.dp),
-                    tint = if (hasRecognizedText) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                    }
-                )
-            }
-
-            FilledIconButton(
-                onClick = {
-                    val result = combinedText.trim()
-                    if (result.isNotEmpty()) {
-                        stopAndRelease()
-                        onSendText(result)
-                    }
-                },
-                enabled = hasRecognizedText,
-                modifier = Modifier.testTag("live_dictation_send_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Send,
-                    contentDescription = "发送识别文字",
-                    modifier = Modifier.size(20.dp)
-                )
+            if (canSendVoice) {
+                FilledIconButton(
+                    onClick = onSend,
+                    modifier = Modifier.testTag("voice_recorded_send_button")
+                ) {
+                    Icon(
+                        AppIcons.Send,
+                        contentDescription = "发送语音",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

@@ -70,8 +70,17 @@ class BaDetailActivity : ComponentActivity() {
         val extraId = intent.getIntExtra(EXTRA_BA_ID, -1)
         if (extraId > 0) return extraId
 
-        // yunhu://alley-detail?id=xxx
-        intent.data?.getQueryParameter("id")?.toIntOrNull()?.let { return it }
+        val data = intent.data ?: return -1
+        // yunhu://alley-detail?id=xxx / yunhu://board-detail?id=xxx
+        data.getQueryParameter("id")?.toIntOrNull()?.let { if (it > 0) return it }
+        data.getQueryParameter("boardId")?.toIntOrNull()?.let { if (it > 0) return it }
+
+        val segments = data.pathSegments.orEmpty()
+        val bIndex = segments.indexOfFirst { it.equals("b", true) || it.equals("ba", true) || it.equals("alley", true) }
+        if (bIndex >= 0 && bIndex + 1 < segments.size) {
+            segments[bIndex + 1].toIntOrNull()?.let { if (it > 0) return it }
+        }
+        data.lastPathSegment?.toIntOrNull()?.let { if (it > 0) return it }
 
         return -1
     }

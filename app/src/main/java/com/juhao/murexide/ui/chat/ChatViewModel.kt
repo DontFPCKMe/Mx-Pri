@@ -4,6 +4,7 @@ import android.net.Uri
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.util.Log
+import java.io.File
 import androidx.compose.runtime.Immutable
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
@@ -141,6 +142,8 @@ class ChatViewModel(
     private var mentionSearchJob: Job? = null
     private var voiceRecorder: com.juhao.murexide.utils.VoiceRecorder? = null
     private var voiceTimerJob: Job? = null
+    private var voiceTranscribeJob: Job? = null
+    private var recordedVoiceFile: File? = null
     private var voiceAppContext: Context? = null
     private var voiceStopping = false
 
@@ -739,8 +742,11 @@ class ChatViewModel(
         draftSaveJob?.cancel()
         mentionSearchJob?.cancel()
         voiceTimerJob?.cancel()
+        voiceTranscribeJob?.cancel()
         voiceRecorder?.release()
         voiceRecorder = null
+        recordedVoiceFile?.delete()
+        recordedVoiceFile = null
         val text = _uiState.value.inputText
         val sending = _uiState.value.isSending
         accountStorage.saveDraftInBackground(
@@ -1441,6 +1447,10 @@ class ChatViewModel(
         voiceAppContext = context.applicationContext
         // 录音时停止正在播放的语音，避免串音
         AudioPlaybackManager.stop()
+        voiceTranscribeJob?.cancel()
+        voiceTranscribeJob = null
+        recordedVoiceFile?.delete()
+        recordedVoiceFile = null
         viewModelScope.launch {
             val recorder = VoiceRecorder(context.applicationContext)
             val started = withContext(Dispatchers.IO) { recorder.start() }
@@ -1452,7 +1462,14 @@ class ChatViewModel(
             voiceRecorder?.release()
             voiceRecorder = recorder
             _uiState.update {
-                it.copy(isRecordingVoice = true, voiceRecordingSeconds = 0)
+                it.copy(
+                    isRecordingVoice = true,
+                    voiceRecordingSeconds = 0,
+                    voiceRecordingPhase = VoiceRecordingPhase.RECORDING,
+                    recordedVoicePath = null,
+                    voiceTranscriptionText = "",
+                    voiceTranscriptionError = null
+                )
             }
             voiceTimerJob?.cancel()
             voiceTimerJob = viewModelScope.launch {
@@ -1461,8 +1478,8 @@ class ChatViewModel(
                     val seconds = recorder.elapsedSeconds()
                     _uiState.update { it.copy(voiceRecordingSeconds = seconds) }
                     if (seconds >= MAX_VOICE_RECORD_SECONDS) {
-                        _toastMessage.emit("已达最长录音时长（${MAX_VOICE_RECORD_SECONDS}秒），自动发送")
-                        stopVoiceRecording()
+                        _toastMessage.emit("已达最长录音时长（${MAX_VOICE_RECORD_SECONDS}秒），可点击转文字或直接发送")
+                        finishVoiceRecording()
                         return@launch
                     }
                 }
@@ -1470,11 +1487,172 @@ class ChatViewModel(
         }
     }
 
-    /** 停止录音并作为语音消息发送。 */
-    fun stopVoiceRecording() {
+    /** 结束录音并保留音频文件，进入「录音已结束」状态（可试听、点击转文字或发送语音）。 */
+    fun finishVoiceRecording() {
         if (voiceStopping) return
         val recorder = voiceRecorder ?: return
+        voiceStopping = true
+        voiceRecorder = null
+        voiceTimerJob?.cancel()
+        _uiState.update {
+            it.copy(isRecordingVoice = false)
+        }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { recorder.stop() }
+                if (result == null) {
+                    _uiState.update {
+                        it.copy(
+                            isRecordingVoice = false,
+                            voiceRecordingSeconds = 0,
+                            voiceRecordingPhase = VoiceRecordingPhase.IDLE,
+                            recordedVoicePath = null,
+                            voiceTranscriptionText = "",
+                            voiceTranscriptionError = null
+                        )
+                    }
+                    _toastMessage.emit("录音时间过短，请重试")
+                    return@launch
+                }
+                val (file, seconds) = result
+                recordedVoiceFile?.delete()
+                recordedVoiceFile = file
+                _uiState.update {
+                    it.copy(
+                        isRecordingVoice = false,
+                        voiceRecordingSeconds = seconds,
+                        voiceRecordingPhase = VoiceRecordingPhase.RECORDED,
+                        recordedVoicePath = file.absolutePath,
+                        voiceTranscriptionText = "",
+                        voiceTranscriptionError = null
+                    )
+                }
+            } finally {
+                recorder.release()
+                voiceStopping = false
+            }
+        }
+    }
+
+    /** 对已结束的本地录音执行语音转文字（走官方通道或自定义 API）。 */
+    fun transcribeRecordedVoice(context: Context) {
+        val state = _uiState.value
+        val file = recordedVoiceFile
+        if (file == null || !file.exists() || state.voiceRecordingPhase == VoiceRecordingPhase.TRANSCRIBING) {
+            return
+        }
+        AudioPlaybackManager.stop()
+        val appContext = context.applicationContext
+        val seconds = state.voiceRecordingSeconds.coerceAtLeast(1)
+        voiceTranscribeJob?.cancel()
+        _uiState.update {
+            it.copy(
+                voiceRecordingPhase = VoiceRecordingPhase.TRANSCRIBING,
+                voiceTranscriptionText = "",
+                voiceTranscriptionError = null
+            )
+        }
+        voiceTranscribeJob = viewModelScope.launch {
+            try {
+                val text = SpeechTranscriptionRepository.transcribeLocalAudioFile(
+                    context = appContext,
+                    audioFile = file,
+                    audioSeconds = seconds,
+                    onPartialText = { partial ->
+                        _uiState.update { current ->
+                            if (current.voiceRecordingPhase == VoiceRecordingPhase.TRANSCRIBING) {
+                                current.copy(voiceTranscriptionText = partial)
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                ).trim()
+                if (text.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            voiceRecordingPhase = VoiceRecordingPhase.TRANSCRIBED,
+                            voiceTranscriptionText = text,
+                            voiceTranscriptionError = null
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            voiceRecordingPhase = VoiceRecordingPhase.ERROR,
+                            voiceTranscriptionError = "未识别到有效文字内容"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        voiceRecordingPhase = VoiceRecordingPhase.ERROR,
+                        voiceTranscriptionError = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "语音转文字失败"
+                    )
+                }
+            }
+        }
+    }
+
+    /** 取消正在进行的录音转文字，回到「录音已结束」状态保留原录音。 */
+    fun cancelRecordedVoiceTranscription() {
+        voiceTranscribeJob?.cancel()
+        voiceTranscribeJob = null
+        val file = recordedVoiceFile
+        if (file != null && file.exists()) {
+            _uiState.update {
+                it.copy(
+                    voiceRecordingPhase = VoiceRecordingPhase.RECORDED,
+                    voiceTranscriptionText = "",
+                    voiceTranscriptionError = null
+                )
+            }
+        } else {
+            clearRecordedVoiceSession()
+        }
+    }
+
+    /** 停止录音（或使用已结束的录音文件）并作为语音消息上传发送。 */
+    fun stopVoiceRecording() {
+        if (voiceStopping) return
+        val recorder = voiceRecorder
+        val savedFile = recordedVoiceFile
         val appContext = voiceAppContext ?: return
+
+        if (recorder == null && savedFile != null && savedFile.exists()) {
+            val seconds = _uiState.value.voiceRecordingSeconds.coerceAtLeast(1)
+            AudioPlaybackManager.stop()
+            voiceTranscribeJob?.cancel()
+            voiceTranscribeJob = null
+            recordedVoiceFile = null
+            uploadJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    isRecordingVoice = false,
+                    voiceRecordingSeconds = 0,
+                    voiceRecordingPhase = VoiceRecordingPhase.IDLE,
+                    recordedVoicePath = null,
+                    voiceTranscriptionText = "",
+                    voiceTranscriptionError = null,
+                    isUploading = true,
+                    uploadProgress = 0f,
+                    uploadImagePath = savedFile.absolutePath
+                )
+            }
+            uploadJob = viewModelScope.launch {
+                try {
+                    uploadAndSendRecordedAudioFile(appContext, savedFile, seconds)
+                } finally {
+                    withContext(Dispatchers.IO) { runCatching { savedFile.delete() }.let { } }
+                }
+            }
+            return
+        }
+
+        if (recorder == null) return
         voiceStopping = true
         voiceRecorder = null
         voiceTimerJob?.cancel()
@@ -1483,12 +1661,17 @@ class ChatViewModel(
             it.copy(
                 isRecordingVoice = false,
                 voiceRecordingSeconds = 0,
+                voiceRecordingPhase = VoiceRecordingPhase.IDLE,
+                recordedVoicePath = null,
+                voiceTranscriptionText = "",
+                voiceTranscriptionError = null,
                 isUploading = true,
                 uploadProgress = 0f,
                 uploadImagePath = null
             )
         }
         uploadJob = viewModelScope.launch {
+            var fileToDelete: File? = null
             try {
                 val result = withContext(Dispatchers.IO) { recorder.stop() }
                 if (result == null) {
@@ -1499,29 +1682,65 @@ class ChatViewModel(
                     return@launch
                 }
                 val (file, seconds) = result
+                fileToDelete = file
                 _uiState.update { it.copy(uploadImagePath = file.absolutePath) }
-                val uploader = QiniuUploader(
-                    context = appContext,
-                    userToken = activeSendToken,
-                    uploadType = 4
-                )
-                val uploadResult = uploader.upload(
-                    input = file.absolutePath,
-                    onProgress = { progress ->
-                        _uiState.update { it.copy(uploadProgress = progress) }
-                    }
-                )
-                _uiState.update {
-                    it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
-                }
-                uploadResult.onSuccess { response ->
-                    sendAudioMessage(response, seconds)
-                }.onFailure { error ->
-                    _toastMessage.emit("语音上传失败: ${error.message}")
-                }
+                uploadAndSendRecordedAudioFile(appContext, file, seconds)
             } finally {
                 recorder.release()
                 voiceStopping = false
+                fileToDelete?.let { f ->
+                    withContext(Dispatchers.IO) { runCatching { f.delete() }.let { } }
+                }
+            }
+        }
+    }
+
+    private suspend fun uploadAndSendRecordedAudioFile(
+        appContext: Context,
+        file: File,
+        seconds: Int
+    ) {
+        val uploader = QiniuUploader(
+            context = appContext,
+            userToken = activeSendToken,
+            uploadType = 4
+        )
+        val uploadResult = uploader.upload(
+            input = file.absolutePath,
+            onProgress = { progress ->
+                _uiState.update { it.copy(uploadProgress = progress) }
+            }
+        )
+        _uiState.update {
+            it.copy(isUploading = false, uploadProgress = 0f, uploadImagePath = null)
+        }
+        uploadResult.onSuccess { response ->
+            sendAudioMessage(response, seconds)
+        }.onFailure { error ->
+            _toastMessage.emit("语音上传失败: ${error.message}")
+        }
+    }
+
+    /** 清理已结束的录音会话并删除临时文件。 */
+    fun clearRecordedVoiceSession() {
+        AudioPlaybackManager.stop()
+        voiceTranscribeJob?.cancel()
+        voiceTranscribeJob = null
+        val fileToDelete = recordedVoiceFile
+        recordedVoiceFile = null
+        _uiState.update {
+            it.copy(
+                isRecordingVoice = false,
+                voiceRecordingSeconds = 0,
+                voiceRecordingPhase = VoiceRecordingPhase.IDLE,
+                recordedVoicePath = null,
+                voiceTranscriptionText = "",
+                voiceTranscriptionError = null
+            )
+        }
+        if (fileToDelete != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { fileToDelete.delete() }.let { }
             }
         }
     }
@@ -1529,16 +1748,35 @@ class ChatViewModel(
     /** 取消录音并删除录音文件。 */
     fun cancelVoiceRecording() {
         if (voiceStopping) return
-        val recorder = voiceRecorder ?: return
+        val recorder = voiceRecorder
+        if (recorder == null) {
+            clearRecordedVoiceSession()
+            return
+        }
+        AudioPlaybackManager.stop()
         voiceStopping = true
         voiceRecorder = null
         voiceTimerJob?.cancel()
+        voiceTranscribeJob?.cancel()
+        voiceTranscribeJob = null
+        val oldSavedFile = recordedVoiceFile
+        recordedVoiceFile = null
         _uiState.update {
-            it.copy(isRecordingVoice = false, voiceRecordingSeconds = 0)
+            it.copy(
+                isRecordingVoice = false,
+                voiceRecordingSeconds = 0,
+                voiceRecordingPhase = VoiceRecordingPhase.IDLE,
+                recordedVoicePath = null,
+                voiceTranscriptionText = "",
+                voiceTranscriptionError = null
+            )
         }
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { recorder.cancel() }
+                withContext(Dispatchers.IO) {
+                    recorder.cancel()
+                    oldSavedFile?.delete()
+                }
             } finally {
                 recorder.release()
                 voiceStopping = false

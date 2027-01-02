@@ -206,7 +206,7 @@ internal fun MessageTextField(
         textStyle = TextStyle(
             color = textColor,
             fontSize = textSizeSp.sp,
-            lineHeight = (textSizeSp * 1.48).sp,
+            lineHeight = (textSizeSp * 1.35).sp,
             fontFamily = if (useMonospaceFont) FontFamily.Monospace else FontFamily.Default
         ),
         visualTransformation = syntaxVisualTransformation,

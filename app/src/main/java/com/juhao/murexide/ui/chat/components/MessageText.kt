@@ -86,7 +86,7 @@ internal fun MessageText(
 }
 
 private val URL_PATTERN = Regex(
-    pattern = "(https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+|www\\.[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)",
+    pattern = "(yunhu://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+|https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+|www\\.[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+)",
     option = RegexOption.IGNORE_CASE
 )
 
@@ -100,8 +100,10 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendWithLinks(
             append(text.substring(lastIndex, match.range.first))
         }
 
-        val url = match.value
-        val fullUrl = if (url.startsWith("www.")) "https://$url" else url
+        val rawUrl = match.value
+        val url = trimTrailingLinkPunctuation(rawUrl)
+        val trailing = rawUrl.substring(url.length)
+        val fullUrl = if (url.startsWith("www.", ignoreCase = true)) "https://$url" else url
 
         withLink(
             LinkAnnotation.Url(
@@ -116,6 +118,9 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendWithLinks(
         ) {
             append(url)
         }
+        if (trailing.isNotEmpty()) {
+            append(trailing)
+        }
 
         lastIndex = match.range.last + 1
     }
@@ -123,4 +128,20 @@ private fun androidx.compose.ui.text.AnnotatedString.Builder.appendWithLinks(
     if (lastIndex < text.length) {
         append(text.substring(lastIndex))
     }
+}
+
+private fun trimTrailingLinkPunctuation(url: String): String {
+    var end = url.length
+    while (end > 0) {
+        val ch = url[end - 1]
+        val shouldTrim = when (ch) {
+            '.', ',', ';', ':', '!', '?' -> true
+            ')' -> url.substring(0, end).count { it == ')' } > url.substring(0, end).count { it == '(' }
+            ']' -> url.substring(0, end).count { it == ']' } > url.substring(0, end).count { it == '[' }
+            else -> false
+        }
+        if (!shouldTrim) break
+        end--
+    }
+    return url.substring(0, end)
 }

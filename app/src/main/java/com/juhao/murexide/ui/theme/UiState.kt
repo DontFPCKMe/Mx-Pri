@@ -15,6 +15,7 @@ object UiState {
     var codeShowDownloadButton = mutableStateOf(true)
     var codeCollapsibleEnabled = mutableStateOf(true)
     var codeAutoCollapseLines = mutableIntStateOf(0)
+    var linkPreviewEnabled = mutableStateOf(true)
 }
 
 object UiCache {

@@ -126,6 +126,7 @@ fun SettingsScreen(
                 11 -> FontControl(highlightId, contentPadding = padding)
                 12 -> TextDisplayControl(highlightId, contentPadding = padding)
                 13 -> SpeechToTextControl(highlightId, contentPadding = padding)
+                14 -> BuiltInBrowserControl(highlightId, contentPadding = padding)
                 2 -> BubbleControl(highlightId, contentPadding = padding)
                 3 -> ActionControl(highlightId, contentPadding = padding)
                 4 -> UpdateControl(highlightId, contentPadding = padding)
@@ -355,6 +356,16 @@ private fun SettingsHomeScreen(
                     isTop = true,
                     isBottom = false,
                     onClick = { onOpenPage(3) }
+                )
+            }
+            item {
+                SettingsItem(
+                    icon = AppIcons.Explore,
+                    title = "内置浏览器",
+                    subtitle = "常规选项、AdGuard 广告拦截与油猴脚本",
+                    isTop = false,
+                    isBottom = false,
+                    onClick = { onOpenPage(14) }
                 )
             }
             item {

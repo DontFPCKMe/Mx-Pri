@@ -1,67 +1,108 @@
 package com.juhao.murexide.utils
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.juhao.murexide.browser.BrowserStorage
+import com.juhao.murexide.ui.community.ba.BaDetailActivity
 import com.juhao.murexide.ui.community.detail.PostDetailActivity
 import com.juhao.murexide.ui.conversationdetail.ConversationDetailActivity
 import com.juhao.murexide.ui.webview.WebViewActivity
 
 object BrowserLauncher {
     fun open(context: Context, url: String) {
-        val trimmed = url.trim()
+        val trimmed = UrlSchemeHandler.normalizeUrl(url)
         if (trimmed.isBlank()) return
         if (openInApp(context, trimmed)) return
+        val useBuiltIn = runCatching {
+            BrowserStorage.getInstance(context).currentSettings.useBuiltInBrowser
+        }.getOrDefault(true)
         val lower = trimmed.lowercase()
         if (lower.startsWith("http://") || lower.startsWith("https://")) {
-            WebViewActivity.start(context, trimmed)
+            if (useBuiltIn) WebViewActivity.start(context, trimmed) else openExternal(context, trimmed)
+            return
+        }
+        if (lower.startsWith("www.")) {
+            val withHttps = "https://$trimmed"
+            if (openInApp(context, withHttps)) return
+            if (useBuiltIn) WebViewActivity.start(context, withHttps) else openExternal(context, withHttps)
             return
         }
         openExternal(context, trimmed)
     }
 
     fun openInApp(context: Context, url: String): Boolean {
-        val trimmed = url.trim()
+        val trimmed = UrlSchemeHandler.normalizeUrl(url)
         if (trimmed.isBlank()) return false
         if (UrlSchemeHandler.isYunhuScheme(trimmed)) {
-            UrlSchemeHandler.handle(context, trimmed)
-            return true
+            return UrlSchemeHandler.handle(context, trimmed)
         }
         val lower = trimmed.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
-        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+        val normalizedHttp = when {
+            lower.startsWith("http://") || lower.startsWith("https://") -> trimmed
+            lower.startsWith("www.") -> "https://$trimmed"
+            else -> return false
+        }
+        val uri = runCatching { Uri.parse(normalizedHttp) }.getOrNull() ?: return false
         val host = uri.host?.lowercase() ?: return false
         val path = uri.path.orEmpty()
-        if (host == "yhfx.jwznb.com" && path.startsWith("/share")) {
-            val key = uri.getQueryParameter("key")
-            val ts = uri.getQueryParameter("ts")
-            if (key.isNullOrEmpty() || ts.isNullOrEmpty()) return false
+
+        // 云湖分享页外链：https://yhfx.jwznb.com/share?key=...&ts=...
+        if ((host == "yhfx.jwznb.com" || host == "jwznb.com") && path.startsWith("/share")) {
+            val key = uri.getQueryParameter("key") ?: uri.getQueryParameter("share_key")
+            val ts = uri.getQueryParameter("ts") ?: uri.getQueryParameter("share_ts")
+            if (key.isNullOrBlank() || ts.isNullOrBlank()) return false
             val intent = Intent(context, ConversationDetailActivity::class.java).apply {
                 data = uri
-                putExtra("share_key", key)
-                putExtra("share_ts", ts)
-                if (context !is android.app.Activity) {
+                putExtra("share_key", key.trim())
+                putExtra("share_ts", ts.trim())
+                if (context !is Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
             context.startActivity(intent)
             return true
         }
-        if ((host == "www.yhchat.com" || host == "yhchat.com") && path.startsWith("/c/p/")) {
-            val postId = path.removePrefix("/c/p/").substringBefore("/").toIntOrNull()
+
+        // 云湖官网社区外链：文章 /c/p/{id} 与分区 /c/b/{id}
+        if (host == "www.yhchat.com" || host == "yhchat.com") {
+            val postId = extractNumericSegment(path, listOf("/c/p/", "/post/"))
+                ?: uri.getQueryParameter("postId")?.toIntOrNull()
             if (postId != null && postId > 0) {
                 PostDetailActivity.start(context, postId)
                 return true
             }
+            val boardId = extractNumericSegment(path, listOf("/c/b/", "/c/ba/", "/c/alley/", "/ba/"))
+                ?: uri.getQueryParameter("boardId")?.toIntOrNull()
+            if (boardId != null && boardId > 0) {
+                BaDetailActivity.start(context, boardId)
+                return true
+            }
         }
+
         return false
     }
 
+    private fun extractNumericSegment(path: String, prefixes: List<String>): Int? {
+        for (prefix in prefixes) {
+            if (path.startsWith(prefix, ignoreCase = true)) {
+                val id = path.substring(prefix.length)
+                    .substringBefore('/')
+                    .substringBefore('?')
+                    .toIntOrNull()
+                if (id != null && id > 0) return id
+            }
+        }
+        return null
+    }
+
     fun openExternal(context: Context, url: String) {
+        val cleaned = UrlSchemeHandler.normalizeUrl(url)
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleaned)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addCategory(Intent.CATEGORY_BROWSABLE)
             }

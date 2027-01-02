@@ -94,9 +94,7 @@ import com.juhao.murexide.ui.chat.components.InstructionPanel
 import com.juhao.murexide.ui.chat.components.InstructionFormDialog
 import com.juhao.murexide.ui.chat.components.UploadProgressBar
 import androidx.compose.ui.text.TextRange
-import com.juhao.murexide.ui.chat.components.LiveVoiceDictationBar
 import com.juhao.murexide.ui.chat.components.VoiceRecordingBar
-import com.juhao.murexide.ui.chat.components.VoiceToTextSheet
 import com.juhao.murexide.ui.chat.components.ScreenshotBottomSheet
 import com.juhao.murexide.ui.chat.components.GroupMemberSheet
 import com.juhao.murexide.datastore.SettingsStorage
@@ -104,6 +102,7 @@ import com.juhao.murexide.datastore.UserAccount
 import com.juhao.murexide.data.MessageItem
 import com.juhao.murexide.data.MessageDisplayItem
 import com.juhao.murexide.data.ForwardTarget
+import com.juhao.murexide.data.VoiceRecordingPhase
 import com.juhao.murexide.data.resolveStickerMessageUrl
 import com.juhao.murexide.repository.ConversationDetailRepository
 import com.juhao.murexide.repository.SpeechTranscriptionRepository
@@ -202,18 +201,21 @@ private fun ChatComposer(
     onInstructionClick: () -> Unit,
     onAddAlbumClick: () -> Unit,
     onAddFileClick: () -> Unit,
-    isRecordingVoice: Boolean,
-    isLiveDictatingVoice: Boolean = false,
+    voiceRecordingPhase: VoiceRecordingPhase = VoiceRecordingPhase.IDLE,
     voiceRecordingSeconds: Int,
+    recordedVoicePath: String? = null,
+    voiceTranscriptionText: String = "",
+    voiceTranscriptionError: String? = null,
+    useCustomSttApi: Boolean = false,
     onVoiceClick: () -> Unit,
-    onStartLiveDictation: () -> Unit = {},
-    onSwitchRecordingToDictation: () -> Unit = {},
-    onSwitchDictationToRecording: () -> Unit = {},
+    onVoiceToTextClick: () -> Unit = {},
+    onFinishRecording: () -> Unit = {},
+    onTranscribeRecorded: () -> Unit = {},
+    onCancelTranscription: () -> Unit = {},
+    onInsertTranscribedText: (String) -> Unit = {},
+    onSendTranscribedText: (String) -> Unit = {},
     onCancelRecording: () -> Unit,
     onSendRecording: () -> Unit,
-    onCancelLiveDictation: () -> Unit = {},
-    onSendDictatedText: (String) -> Unit = {},
-    onFallbackSystemDictation: () -> Unit = {},
     onPickVoiceFile: () -> Unit = {},
     onOpenFullScreen: () -> Unit = {},
     focusRequester: FocusRequester,
@@ -226,21 +228,19 @@ private fun ChatComposer(
 ) {
     val composerState by viewModel.composerState.collectAsStateWithLifecycle()
     when {
-        isRecordingVoice -> {
+        voiceRecordingPhase != VoiceRecordingPhase.IDLE -> {
             VoiceRecordingBar(
+                phase = voiceRecordingPhase,
                 seconds = voiceRecordingSeconds,
-                onCancel = onCancelRecording,
-                onSend = onSendRecording,
-                onPickVoiceFile = onPickVoiceFile,
-                onSwitchToLiveDictation = onSwitchRecordingToDictation
-            )
-        }
-        isLiveDictatingVoice -> {
-            LiveVoiceDictationBar(
-                canSwitchToVoiceRecord = MessageItem.CONTENT_TYPE_AUDIO !in limitedMsgType,
-                onSwitchToVoiceRecord = onSwitchDictationToRecording,
-                onCancel = onCancelLiveDictation,
-                onInsertText = { dictated ->
+                recordedVoicePath = recordedVoicePath,
+                transcriptionText = voiceTranscriptionText,
+                transcriptionError = voiceTranscriptionError,
+                useCustomSttApi = useCustomSttApi,
+                canSendVoice = MessageItem.CONTENT_TYPE_AUDIO !in limitedMsgType,
+                onFinishRecording = onFinishRecording,
+                onTranscribeRecorded = onTranscribeRecorded,
+                onCancelTranscription = onCancelTranscription,
+                onInsertTranscribedText = { dictated ->
                     val selection = TextRange(
                         start = composerState.selectionStart.coerceIn(0, composerState.text.length),
                         end = composerState.selectionEnd.coerceIn(0, composerState.text.length)
@@ -257,10 +257,12 @@ private fun ChatComposer(
                         selectionStart = replaced.selection.start,
                         selectionEnd = replaced.selection.end
                     )
-                    onCancelLiveDictation()
+                    onInsertTranscribedText(dictated)
                 },
-                onSendText = onSendDictatedText,
-                onFallbackSystemRecognizer = onFallbackSystemDictation
+                onSendTranscribedText = onSendTranscribedText,
+                onCancel = onCancelRecording,
+                onSend = onSendRecording,
+                onPickVoiceFile = onPickVoiceFile
             )
         }
         else -> {
@@ -289,7 +291,7 @@ private fun ChatComposer(
                 isInstructionPanelVisible = isInstructionPanelVisible,
                 onInstructionClick = onInstructionClick,
                 onVoiceClick = onVoiceClick,
-                onVoiceToTextClick = onStartLiveDictation,
+                onVoiceToTextClick = onVoiceToTextClick,
                 onOpenFullScreen = onOpenFullScreen,
                 mentions = composerState.mentions,
                 onMentionTriggered = { position ->
@@ -669,10 +671,6 @@ fun ChatScreen(
         }
     }
 
-    var isLiveDictatingVoice by remember(chatType, chatId) { mutableStateOf(false) }
-    var showFallbackVoiceToTextSheet by remember(chatType, chatId) { mutableStateOf(false) }
-    var pendingMicAction by remember { mutableStateOf<String?>(null) }
-
     val sttSettingsStorage = remember(context.applicationContext) {
         SettingsStorage(context.applicationContext)
     }
@@ -683,32 +681,20 @@ fun ChatScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val action = pendingMicAction ?: "voice"
-        pendingMicAction = null
         if (granted) {
-            if (action == "dictation") {
-                isLiveDictatingVoice = true
-            } else {
-                viewModel.startVoiceRecording(context)
-            }
+            viewModel.startVoiceRecording(context)
         } else {
-            val tip = if (action == "dictation") {
-                "需要麦克风权限才能进行实时语音转文字"
-            } else {
-                "需要录音权限才能发送语音"
-            }
-            Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "需要麦克风权限才能录音或语音转文字", Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun startVoiceRecording() {
+    fun startVoiceRecording(allowWhileEditing: Boolean = false) {
         val state = uiState
-        if (state.editingMessage != null) {
+        if (!allowWhileEditing && state.editingMessage != null) {
             Toast.makeText(context, "编辑消息时暂不支持发送语音", Toast.LENGTH_SHORT).show()
             return
         }
         if (state.isSending || state.isUploading) return
-        isLiveDictatingVoice = false
         isMeasuringIme = false
         pendingInputPanel = null
         focusManager.clearFocus(force = true)
@@ -722,60 +708,8 @@ fun ChatScreen(
         ) {
             viewModel.startVoiceRecording(context)
         } else {
-            pendingMicAction = "voice"
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
-    }
-
-    fun startLiveVoiceDictation() {
-        val state = uiState
-        if (state.isSending || state.isUploading) return
-        isMeasuringIme = false
-        pendingInputPanel = null
-        focusManager.clearFocus(force = true)
-        keyboardController?.hide()
-        viewModel.hideStickerPanel()
-        viewModel.hideInstructionPanel()
-        if (useCustomSttApi) {
-            showFallbackVoiceToTextSheet = true
-            return
-        }
-        if (ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            isLiveDictatingVoice = true
-        } else {
-            pendingMicAction = "dictation"
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    if (showFallbackVoiceToTextSheet) {
-        VoiceToTextSheet(
-            useCustomApi = useCustomSttApi,
-            onInsertText = { dictated ->
-                val composer = viewModel.composerState.value
-                val selection = TextRange(
-                    start = composer.selectionStart.coerceIn(0, composer.text.length),
-                    end = composer.selectionEnd.coerceIn(0, composer.text.length)
-                )
-                val replaced = MentionUtils.replaceRange(
-                    text = composer.text,
-                    mentions = composer.mentions,
-                    selection = selection,
-                    replacement = dictated
-                )
-                viewModel.updateInputText(
-                    text = replaced.text,
-                    mentions = replaced.mentions,
-                    selectionStart = replaced.selection.start,
-                    selectionEnd = replaced.selection.end
-                )
-            },
-            onDismiss = { showFallbackVoiceToTextSheet = false }
-        )
     }
 
     fun openAlbumPicker() {
@@ -1877,8 +1811,7 @@ fun ChatScreen(
 
                             AnimatedVisibility(
                                 visible = instructionPanel.menus.isNotEmpty() &&
-                                    !uiState.isRecordingVoice &&
-                                    !isLiveDictatingVoice,
+                                    uiState.voiceRecordingPhase == VoiceRecordingPhase.IDLE,
                                 enter = fadeIn() + expandVertically(),
                                 exit = fadeOut() + shrinkVertically()
                             ) {
@@ -1906,30 +1839,24 @@ fun ChatScreen(
                                 onInstructionClick = {
                                     requestInputPanel(ChatInputPanel.Instruction)
                                 },
-                                isRecordingVoice = uiState.isRecordingVoice,
-                                isLiveDictatingVoice = isLiveDictatingVoice,
+                                voiceRecordingPhase = uiState.voiceRecordingPhase,
                                 voiceRecordingSeconds = uiState.voiceRecordingSeconds,
-                                onVoiceClick = { startVoiceRecording() },
-                                onStartLiveDictation = { startLiveVoiceDictation() },
-                                onSwitchRecordingToDictation = {
-                                    viewModel.cancelVoiceRecording()
-                                    startLiveVoiceDictation()
-                                },
-                                onSwitchDictationToRecording = {
-                                    isLiveDictatingVoice = false
-                                    startVoiceRecording()
+                                recordedVoicePath = uiState.recordedVoicePath,
+                                voiceTranscriptionText = uiState.voiceTranscriptionText,
+                                voiceTranscriptionError = uiState.voiceTranscriptionError,
+                                useCustomSttApi = useCustomSttApi,
+                                onVoiceClick = { startVoiceRecording(allowWhileEditing = false) },
+                                onVoiceToTextClick = { startVoiceRecording(allowWhileEditing = true) },
+                                onFinishRecording = { viewModel.finishVoiceRecording() },
+                                onTranscribeRecorded = { viewModel.transcribeRecordedVoice(context) },
+                                onCancelTranscription = { viewModel.cancelRecordedVoiceTranscription() },
+                                onInsertTranscribedText = { viewModel.clearRecordedVoiceSession() },
+                                onSendTranscribedText = { text ->
+                                    viewModel.clearRecordedVoiceSession()
+                                    viewModel.sendDirectTextMessage(text)
                                 },
                                 onCancelRecording = { viewModel.cancelVoiceRecording() },
                                 onSendRecording = { viewModel.stopVoiceRecording() },
-                                onCancelLiveDictation = { isLiveDictatingVoice = false },
-                                onSendDictatedText = { text ->
-                                    isLiveDictatingVoice = false
-                                    viewModel.sendDirectTextMessage(text)
-                                },
-                                onFallbackSystemDictation = {
-                                    isLiveDictatingVoice = false
-                                    showFallbackVoiceToTextSheet = true
-                                },
                                 onPickVoiceFile = { pickVoiceFile() },
                                 onOpenFullScreen = {
                                     isMeasuringIme = false
@@ -1959,14 +1886,9 @@ fun ChatScreen(
                             )
 
                             BackHandler(
-                                enabled = uiState.isRecordingVoice || isLiveDictatingVoice
+                                enabled = uiState.voiceRecordingPhase != VoiceRecordingPhase.IDLE
                             ) {
-                                if (uiState.isRecordingVoice) {
-                                    viewModel.cancelVoiceRecording()
-                                }
-                                if (isLiveDictatingVoice) {
-                                    isLiveDictatingVoice = false
-                                }
+                                viewModel.cancelVoiceRecording()
                             }
 
                             BackHandler(

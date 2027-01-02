@@ -49,7 +49,8 @@ internal data class StartupSettings(
     val codeShowLineNumbers: Boolean,
     val codeShowDownloadButton: Boolean,
     val codeCollapsibleEnabled: Boolean,
-    val codeAutoCollapseLines: Int
+    val codeAutoCollapseLines: Int,
+    val linkPreviewEnabled: Boolean
 )
 
 class SettingsStorage(private val context: Context) {
@@ -109,6 +110,7 @@ class SettingsStorage(private val context: Context) {
         private val CODE_SHOW_DOWNLOAD_BUTTON_KEY = booleanPreferencesKey("code_show_download_button")
         private val CODE_COLLAPSIBLE_ENABLED_KEY = booleanPreferencesKey("code_collapsible_enabled")
         private val CODE_AUTO_COLLAPSE_LINES_KEY = intPreferencesKey("code_auto_collapse_lines")
+        private val LINK_PREVIEW_ENABLED_KEY = booleanPreferencesKey("link_preview_enabled")
         private val STT_API_ENABLED_KEY = booleanPreferencesKey("stt_api_enabled")
         private val STT_API_URL_KEY = stringPreferencesKey("stt_api_url")
         private val STT_API_KEY_KEY = stringPreferencesKey("stt_api_key")
@@ -133,7 +135,8 @@ class SettingsStorage(private val context: Context) {
             codeShowLineNumbers = preferences[CODE_SHOW_LINE_NUMBERS_KEY] ?: true,
             codeShowDownloadButton = preferences[CODE_SHOW_DOWNLOAD_BUTTON_KEY] ?: true,
             codeCollapsibleEnabled = preferences[CODE_COLLAPSIBLE_ENABLED_KEY] ?: true,
-            codeAutoCollapseLines = (preferences[CODE_AUTO_COLLAPSE_LINES_KEY] ?: 0).coerceAtLeast(0)
+            codeAutoCollapseLines = (preferences[CODE_AUTO_COLLAPSE_LINES_KEY] ?: 0).coerceAtLeast(0),
+            linkPreviewEnabled = preferences[LINK_PREVIEW_ENABLED_KEY] ?: true
         )
     }
 
@@ -416,6 +419,10 @@ class SettingsStorage(private val context: Context) {
     suspend fun getCodeAutoCollapseLines() = codeAutoCollapseLinesFlow.first()
     suspend fun setCodeAutoCollapseLines(lines: Int) =
         setPreference(CODE_AUTO_COLLAPSE_LINES_KEY, lines.coerceAtLeast(0))
+
+    val linkPreviewEnabledFlow = preferenceFlow(LINK_PREVIEW_ENABLED_KEY, true)
+    suspend fun getLinkPreviewEnabled() = getPreference(LINK_PREVIEW_ENABLED_KEY, true)
+    suspend fun setLinkPreviewEnabled(enabled: Boolean) = setPreference(LINK_PREVIEW_ENABLED_KEY, enabled)
 
     suspend fun getAppLockPinHash(): String? =
         dataStore.data.first()[APP_LOCK_PIN_HASH_KEY]

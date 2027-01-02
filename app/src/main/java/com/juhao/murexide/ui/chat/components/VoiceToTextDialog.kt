@@ -1,15 +1,9 @@
 package com.juhao.murexide.ui.chat.components
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
-import android.os.Bundle
-import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -87,10 +81,12 @@ import com.juhao.murexide.ui.icons.AppIcons
 import com.juhao.murexide.utils.VoiceRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 internal fun buildOfficialRecognizeSpeechIntent(): Intent {
@@ -109,10 +105,8 @@ internal fun buildOfficialRecognizeSpeechIntent(): Intent {
 }
 
 /**
- * 语音转文字启动器：
- * 1. 若用户在设置中启用并填写了自定义语音转文字 API，则打开内置录音面板并通过自定义 API 转写；
- * 2. 否则优先调起 Android 官方系统语音转文字服务 ([RecognizerIntent.ACTION_RECOGNIZE_SPEECH])，
- *    当系统无语音识别界面时回退到内置 [VoiceToTextSheet]。
+ * 语音转文字启动器（用于全屏编辑等场景）：
+ * 统一打开内置录音面板，录音结束后点击「转文字」即可按当前通道（云湖官方通道或自定义 API）转写。
  */
 @Composable
 internal fun rememberOfficialVoiceToTextLauncher(
@@ -120,7 +114,7 @@ internal fun rememberOfficialVoiceToTextLauncher(
 ): () -> Unit {
     val context = LocalContext.current
     val currentOnInsertText by rememberUpdatedState(onInsertText)
-    var showFallbackSheet by remember { mutableStateOf(false) }
+    var showSheet by remember { mutableStateOf(false) }
 
     val settingsStorage = remember(context.applicationContext) {
         SettingsStorage(context.applicationContext)
@@ -128,50 +122,17 @@ internal fun rememberOfficialVoiceToTextLauncher(
     val sttApiEnabled by settingsStorage.sttApiEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val sttApiUrl by settingsStorage.sttApiUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     val useCustomApi = sttApiEnabled && sttApiUrl.isNotBlank()
-    val currentUseCustomApi by rememberUpdatedState(useCustomApi)
 
-    val officialSpeechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                .orEmpty()
-            val best = matches.firstOrNull { it.isNotBlank() }.orEmpty().trim()
-            if (best.isNotEmpty()) {
-                currentOnInsertText(best)
-            } else {
-                Toast.makeText(context, "未识别到有效文字", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    if (showFallbackSheet) {
+    if (showSheet) {
         VoiceToTextSheet(
             useCustomApi = useCustomApi,
             onInsertText = { text -> currentOnInsertText(text) },
-            onDismiss = { showFallbackSheet = false }
+            onDismiss = { showSheet = false }
         )
     }
 
-    return remember(context, officialSpeechLauncher) {
-        {
-            if (currentUseCustomApi) {
-                showFallbackSheet = true
-            } else {
-                val intent = buildOfficialRecognizeSpeechIntent()
-                val hasSystemSpeechUi = intent.resolveActivity(context.packageManager) != null
-                if (hasSystemSpeechUi) {
-                    runCatching {
-                        officialSpeechLauncher.launch(intent)
-                    }.onFailure {
-                        showFallbackSheet = true
-                    }
-                } else {
-                    showFallbackSheet = true
-                }
-            }
-        }
+    return remember {
+        { showSheet = true }
     }
 }
 
@@ -199,221 +160,155 @@ internal fun VoiceToTextSheet(
     }
     var permissionDeniedOnce by remember { mutableStateOf(false) }
 
-    var isListening by remember { mutableStateOf(false) }
-    var isTranscribingApi by remember { mutableStateOf(false) }
+    var isRecording by remember { mutableStateOf(false) }
+    var isTranscribing by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
+    var recordedFile by remember { mutableStateOf<File?>(null) }
+    var recordedSeconds by remember { mutableIntStateOf(0) }
     var rmsDb by remember { mutableFloatStateOf(0f) }
-    var statusMessage by remember { mutableStateOf("准备识别语音...") }
+    var statusMessage by remember { mutableStateOf("准备录音…") }
     var isErrorStatus by remember { mutableStateOf(false) }
     var recognizedText by remember { mutableStateOf("") }
     var partialText by remember { mutableStateOf("") }
-    var directRecognizerFailed by remember { mutableStateOf(false) }
+    var transcribeJob by remember { mutableStateOf<Job?>(null) }
+
+    val channelLabel = if (useCustomApi) "自定义 API" else "官方通道"
 
     val recognizedTextState = rememberSyncedTextFieldState(recognizedText) {
         recognizedText = it
     }
 
-    val customRecorder = remember(context.applicationContext, useCustomApi) {
-        if (useCustomApi) VoiceRecorder(context.applicationContext) else null
+    val recorder = remember(context.applicationContext) {
+        VoiceRecorder(context.applicationContext)
     }
 
-    DisposableEffect(customRecorder) {
+    fun deleteRecordedFile() {
+        val target = recordedFile
+        recordedFile = null
+        recordedSeconds = 0
+        if (target != null) {
+            scope.launch(Dispatchers.IO) { runCatching { target.delete() }.let { } }
+        }
+    }
+
+    DisposableEffect(recorder) {
         onDispose {
-            customRecorder?.release()
+            transcribeJob?.cancel()
+            recorder.release()
+            recordedFile?.delete()
+            recordedFile = null
         }
     }
 
-    val isOnDeviceAvailable = remember(context) {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
-    }
-    val isDirectAvailable = remember(context, isOnDeviceAvailable) {
-        isOnDeviceAvailable ||
-            runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
-    }
-
-    val recognizerHolder = remember { mutableStateOf<SpeechRecognizer?>(null) }
-
-    fun createRecognizerIntent(): Intent = buildOfficialRecognizeSpeechIntent()
-
-    val systemRecognizerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        isListening = false
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                .orEmpty()
-            val best = matches.firstOrNull { it.isNotBlank() }.orEmpty().trim()
-            if (best.isNotEmpty()) {
-                recognizedText = if (recognizedText.isBlank()) {
-                    best
-                } else {
-                    "$recognizedText$best"
-                }
-                statusMessage = "识别完成，可编辑或继续说话"
-                isErrorStatus = false
-            } else {
-                statusMessage = "未识别到有效文字，请重试"
-                isErrorStatus = true
-            }
-        } else {
-            if (recognizedText.isBlank()) {
-                statusMessage = "已取消系统语音识别，点击麦克风可重新开始"
-                isErrorStatus = false
-            }
-        }
-    }
-
-    fun launchSystemFallback() {
-        runCatching {
-            isListening = true
-            statusMessage = "正在调用系统语音识别..."
-            isErrorStatus = false
-            systemRecognizerLauncher.launch(createRecognizerIntent())
-        }.onFailure {
-            isListening = false
-            statusMessage = "当前设备未安装可用的语音识别服务"
-            isErrorStatus = true
-        }
-    }
-
-    fun startCustomApiRecording() {
-        val recorder = customRecorder ?: return
-        if (!hasAudioPermission || isTranscribingApi || isListening) return
+    fun startRecording() {
+        if (!hasAudioPermission || isTranscribing || isRecording) return
+        deleteRecordedFile()
+        partialText = ""
         scope.launch {
             isErrorStatus = false
-            statusMessage = "正在启动麦克风录音..."
+            statusMessage = "正在启动麦克风录音…"
             val started = withContext(Dispatchers.IO) { recorder.start() }
             if (started) {
                 recordingSeconds = 0
-                isListening = true
-                statusMessage = "正在录音（0s），说完点击「完成转写」请求 API..."
+                isRecording = true
+                statusMessage = "正在录音（0s），说完后点击「结束录音」"
             } else {
-                isListening = false
+                isRecording = false
                 isErrorStatus = true
                 statusMessage = "启动麦克风录音失败，请重试"
             }
         }
     }
 
-    fun stopCustomApiRecordingAndTranscribe() {
-        val recorder = customRecorder ?: return
-        if (!isListening && !recorder.isRecording) return
-        isListening = false
+    fun finishRecording() {
+        if (!isRecording && !recorder.isRecording) return
+        isRecording = false
         rmsDb = 0f
-        isTranscribingApi = true
         isErrorStatus = false
-        statusMessage = "正在请求自定义 API 转写语音..."
+        statusMessage = "正在保存录音…"
         scope.launch {
             val recorded = withContext(Dispatchers.IO) { recorder.stop() }
             if (recorded == null) {
-                isTranscribingApi = false
                 isErrorStatus = true
                 statusMessage = "录音时间过短或未采集到有效语音，请重试"
                 return@launch
             }
-            val (audioFile, _) = recorded
+            val (audioFile, seconds) = recorded
+            recordedFile = audioFile
+            recordedSeconds = seconds
+            isErrorStatus = false
+            statusMessage = "录音已结束（${seconds}s），点击「转文字」通过${channelLabel}识别"
+        }
+    }
+
+    fun transcribeRecordedAudio() {
+        val audioFile = recordedFile ?: return
+        if (!audioFile.exists() || isTranscribing) return
+        isTranscribing = true
+        isErrorStatus = false
+        partialText = ""
+        statusMessage = "正在通过${channelLabel}转文字…"
+        transcribeJob?.cancel()
+        transcribeJob = scope.launch {
             try {
-                val text = SpeechTranscriptionRepository.transcribeLocalAudioFile(context, audioFile)
-                val trimmed = text.trim()
-                if (trimmed.isNotEmpty()) {
+                val text = SpeechTranscriptionRepository.transcribeLocalAudioFile(
+                    context = context,
+                    audioFile = audioFile,
+                    audioSeconds = recordedSeconds.coerceAtLeast(1),
+                    onPartialText = { partial ->
+                        partialText = partial
+                    }
+                ).trim()
+                partialText = ""
+                if (text.isNotEmpty()) {
                     recognizedText = if (recognizedText.isBlank()) {
-                        trimmed
+                        text
                     } else {
-                        "$recognizedText$trimmed"
+                        "$recognizedText$text"
                     }
                     isErrorStatus = false
-                    statusMessage = "API 识别完成，可编辑、继续录音或直接插入"
+                    statusMessage = "识别完成，可编辑、继续录音或直接插入"
+                    deleteRecordedFile()
                 } else {
                     isErrorStatus = true
-                    statusMessage = "API 未返回有效识别文字"
+                    statusMessage = "未识别到有效文字内容，可点击「转文字」重试"
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                partialText = ""
                 isErrorStatus = true
-                statusMessage = e.message?.takeIf { it.isNotBlank() } ?: "自定义 API 转写失败"
+                statusMessage = e.message?.takeIf { it.isNotBlank() } ?: "语音转文字失败"
             } finally {
-                withContext(Dispatchers.IO) {
-                    runCatching { audioFile.delete() }.let { }
-                }
-                isTranscribingApi = false
+                isTranscribing = false
             }
         }
     }
 
-    LaunchedEffect(useCustomApi, isListening) {
-        if (useCustomApi && isListening) {
+    fun cancelAllOnClose() {
+        transcribeJob?.cancel()
+        transcribeJob = null
+        isRecording = false
+        isTranscribing = false
+        rmsDb = 0f
+        if (recorder.isRecording) {
+            scope.launch(Dispatchers.IO) { runCatching { recorder.cancel() }.let { } }
+        }
+        deleteRecordedFile()
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
             rmsDb = 6.5f
             while (isActive) {
-                recordingSeconds = customRecorder?.elapsedSeconds() ?: 0
-                statusMessage = "正在录音（${recordingSeconds}s），说完点击「完成转写」请求 API..."
-                delay(500L)
-            }
-        } else if (useCustomApi) {
-            rmsDb = 0f
-        }
-    }
-
-    fun startListening() {
-        if (!hasAudioPermission) return
-        if (useCustomApi) {
-            startCustomApiRecording()
-            return
-        }
-        val recognizer = recognizerHolder.value
-        if (recognizer != null && isDirectAvailable && !directRecognizerFailed) {
-            runCatching {
-                partialText = ""
-                isErrorStatus = false
-                statusMessage = "正在启动麦克风..."
-                recognizer.cancel()
-                recognizer.startListening(createRecognizerIntent())
-                isListening = true
-            }.onFailure {
-                directRecognizerFailed = true
-                launchSystemFallback()
+                recordingSeconds = recorder.elapsedSeconds()
+                statusMessage = "正在录音（${recordingSeconds}s），说完后点击「结束录音」"
+                delay(400L)
             }
         } else {
-            launchSystemFallback()
-        }
-    }
-
-    fun stopListening() {
-        if (useCustomApi) {
-            stopCustomApiRecordingAndTranscribe()
-            return
-        }
-        val recognizer = recognizerHolder.value
-        if (recognizer != null && isListening) {
-            runCatching { recognizer.stopListening() }.let { }
-        }
-        isListening = false
-        rmsDb = 0f
-    }
-
-    fun cancelListeningOnClose() {
-        if (useCustomApi) {
-            isListening = false
             rmsDb = 0f
-            val recorder = customRecorder
-            if (recorder != null && recorder.isRecording) {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { recorder.cancel() }.let { }
-                }
-            }
-            return
         }
-        val recognizer = recognizerHolder.value
-        if (recognizer != null && isListening) {
-            runCatching { recognizer.cancel() }.let { }
-        }
-        isListening = false
-        rmsDb = 0f
     }
-
-    val currentStartListening by rememberUpdatedState(::startListening)
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -426,150 +321,17 @@ internal fun VoiceToTextSheet(
         }
     }
 
-    DisposableEffect(useCustomApi, hasAudioPermission, isDirectAvailable, isOnDeviceAvailable) {
-        if (!useCustomApi && hasAudioPermission && isDirectAvailable) {
-            val recognizer = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && isOnDeviceAvailable) {
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                } else {
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                }
-            }.getOrNull()
-
-            recognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    isListening = true
-                    isErrorStatus = false
-                    statusMessage = "请开始说话..."
-                }
-
-                override fun onBeginningOfSpeech() {
-                    isListening = true
-                    isErrorStatus = false
-                    statusMessage = "正在聆听..."
-                }
-
-                override fun onRmsChanged(rmsdB: Float) {
-                    rmsDb = rmsdB.coerceIn(0f, 12f)
-                }
-
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    isListening = false
-                    rmsDb = 0f
-                    statusMessage = "正在转换文字..."
-                }
-
-                override fun onError(error: Int) {
-                    isListening = false
-                    rmsDb = 0f
-                    if (partialText.isNotBlank()) {
-                        recognizedText = if (recognizedText.isBlank()) {
-                            partialText.trim()
-                        } else {
-                            "$recognizedText${partialText.trim()}"
-                        }
-                        partialText = ""
-                    }
-                    when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH -> {
-                            statusMessage = "未听清内容，点击麦克风可继续说话"
-                            isErrorStatus = false
-                        }
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                            statusMessage = "未检测到语音输入，点击麦克风重新开始"
-                            isErrorStatus = false
-                        }
-                        SpeechRecognizer.ERROR_NETWORK,
-                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
-                            statusMessage = "语音识别网络连接异常，请检查网络后重试"
-                            isErrorStatus = true
-                        }
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                            hasAudioPermission = false
-                            statusMessage = "麦克风权限未授权"
-                            isErrorStatus = true
-                        }
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                            statusMessage = "语音识别服务繁忙，请稍后点击重试"
-                            isErrorStatus = true
-                        }
-                        else -> {
-                            directRecognizerFailed = true
-                            statusMessage = "应用内语音引擎不可用，点击麦克风调用系统语音识别"
-                            isErrorStatus = false
-                        }
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    isListening = false
-                    rmsDb = 0f
-                    val list = results
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        .orEmpty()
-                    val best = list.firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                    partialText = ""
-                    if (best.isNotEmpty()) {
-                        recognizedText = if (recognizedText.isBlank()) {
-                            best
-                        } else {
-                            "$recognizedText$best"
-                        }
-                        statusMessage = "识别完成，可继续说话追加或直接插入"
-                        isErrorStatus = false
-                    } else {
-                        statusMessage = "未识别到文字，点击麦克风重试"
-                        isErrorStatus = false
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val list = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        .orEmpty()
-                    val live = list.firstOrNull { it.isNotBlank() }.orEmpty().trim()
-                    if (live.isNotEmpty()) {
-                        partialText = live
-                    }
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-
-            recognizerHolder.value = recognizer
-            if (recognizer != null) {
-                currentStartListening()
-            } else {
-                directRecognizerFailed = true
-            }
-
-            onDispose {
-                runCatching {
-                    recognizer?.cancel()
-                    recognizer?.destroy()
-                }.let { }
-                recognizerHolder.value = null
-            }
-        } else {
-            onDispose { }
-        }
-    }
-
-    LaunchedEffect(useCustomApi, hasAudioPermission) {
+    LaunchedEffect(hasAudioPermission) {
         if (!hasAudioPermission) {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (useCustomApi) {
-            startCustomApiRecording()
-        } else if (!isDirectAvailable) {
-            launchSystemFallback()
+        } else if (!isRecording && recordedFile == null && !isTranscribing) {
+            startRecording()
         }
     }
 
     ModalBottomSheet(
         onDismissRequest = {
-            cancelListeningOnClose()
+            cancelAllOnClose()
             onDismiss()
         },
         sheetState = sheetState,
@@ -599,24 +361,22 @@ internal fun VoiceToTextSheet(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (useCustomApi) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = "自定义 API",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = channelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = {
-                        cancelListeningOnClose()
+                        cancelAllOnClose()
                         onDismiss()
                     },
                     modifier = Modifier.testTag("voice_to_text_close_button")
@@ -683,7 +443,7 @@ internal fun VoiceToTextSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isErrorStatus) {
                         MaterialTheme.colorScheme.error
-                    } else if (isListening || isTranscribingApi) {
+                    } else if (isRecording || isTranscribing) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -694,7 +454,7 @@ internal fun VoiceToTextSheet(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 VoiceWaveformVisualizer(
-                    isListening = isListening,
+                    isListening = isRecording,
                     rmsDb = rmsDb
                 )
 
@@ -733,18 +493,29 @@ internal fun VoiceToTextSheet(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                val hasPendingRecording = recordedFile != null
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
+                    if (hasPendingRecording && !isRecording && !isTranscribing) {
+                        TextButton(
+                            onClick = { startRecording() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("voice_to_text_rerecord_button")
+                        ) {
+                            Text("重录")
+                        }
+                    } else if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
                         TextButton(
                             onClick = {
                                 recognizedText = ""
                                 partialText = ""
                             },
-                            enabled = !isTranscribingApi,
+                            enabled = !isTranscribing,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("voice_to_text_clear_button")
@@ -755,41 +526,41 @@ internal fun VoiceToTextSheet(
 
                     OutlinedButton(
                         onClick = {
-                            if (isListening) {
-                                stopListening()
-                            } else {
-                                startListening()
+                            when {
+                                isRecording -> finishRecording()
+                                hasPendingRecording -> transcribeRecordedAudio()
+                                else -> startRecording()
                             }
                         },
-                        enabled = !isTranscribingApi,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        enabled = !isTranscribing,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .weight(1f)
                             .testTag("voice_to_text_toggle_listen_button")
                     ) {
-                        if (isTranscribingApi) {
+                        if (isTranscribing) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("转写中...")
+                            Text("转文字中…")
                         } else {
                             AnimatedContent(
-                                targetState = isListening,
+                                targetState = Triple(isRecording, hasPendingRecording, recognizedText.isNotBlank()),
                                 transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(140)) },
                                 label = "voice_listen_toggle"
-                            ) { active ->
+                            ) { (recording, pendingFile, hasText) ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (active) {
-                                            if (useCustomApi) AppIcons.Check else AppIcons.Pause
-                                        } else {
-                                            AppIcons.Mic
+                                        imageVector = when {
+                                            recording -> AppIcons.Check
+                                            pendingFile -> AppIcons.GraphicEq
+                                            else -> AppIcons.Mic
                                         },
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
@@ -797,10 +568,10 @@ internal fun VoiceToTextSheet(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = when {
-                                            active && useCustomApi -> "完成转写"
-                                            active -> "停止聆听"
-                                            recognizedText.isBlank() -> "开始说话"
-                                            else -> "继续说话"
+                                            recording -> "结束录音"
+                                            pendingFile -> "转文字"
+                                            hasText -> "继续录音"
+                                            else -> "开始录音"
                                         }
                                     )
                                 }
@@ -819,13 +590,13 @@ internal fun VoiceToTextSheet(
 
                     Button(
                         onClick = {
-                            cancelListeningOnClose()
+                            cancelAllOnClose()
                             if (combinedOutput.isNotBlank()) {
                                 onInsertText(combinedOutput)
                             }
                             onDismiss()
                         },
-                        enabled = combinedOutput.isNotBlank() && !isTranscribingApi,
+                        enabled = combinedOutput.isNotBlank() && !isTranscribing,
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
