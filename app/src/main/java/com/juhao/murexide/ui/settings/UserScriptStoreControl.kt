@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -34,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -231,50 +232,85 @@ fun UserScriptStoreControl(
             .padding(top = contentPadding.calculateTopPadding())
             .testTag("userscript_store_screen")
     ) {
-        // 搜索框
-        Row(
+        // 紧凑单行胶囊搜索栏
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .height(48.dp)
         ) {
-            OutlinedTextField(
-                value = queryInput,
-                onValueChange = { queryInput = it },
-                placeholder = { Text("搜索脚本（如：B站、去广告、翻译）") },
-                singleLine = true,
-                leadingIcon = { Icon(AppIcons.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (queryInput.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                queryInput = ""
-                                if (activeQuery.isNotEmpty()) {
-                                    activeQuery = ""
-                                    reloadNonce++
-                                }
-                            },
-                            modifier = Modifier.testTag("userscript_store_clear_search")
-                        ) {
-                            Icon(AppIcons.Close, contentDescription = "清除搜索")
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
-                shape = RoundedCornerShape(16.dp),
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("userscript_store_search_input")
-            )
-            FilledTonalButton(
-                onClick = { triggerSearch() },
-                modifier = Modifier
-                    .height(52.dp)
-                    .testTag("userscript_store_search_button")
+                    .fillMaxSize()
+                    .padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("搜索")
+                Icon(
+                    imageVector = AppIcons.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (queryInput.isEmpty()) {
+                        Text(
+                            text = "搜索油猴脚本...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = queryInput,
+                        onValueChange = { queryInput = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("userscript_store_search_input")
+                    )
+                }
+                if (queryInput.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            queryInput = ""
+                            if (activeQuery.isNotEmpty()) {
+                                activeQuery = ""
+                                reloadNonce++
+                            }
+                        },
+                        modifier = Modifier.testTag("userscript_store_clear_search")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.Close,
+                            contentDescription = "清除搜索",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { triggerSearch() },
+                    modifier = Modifier.testTag("userscript_store_search_button")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.ArrowForward,
+                        contentDescription = "开始搜索",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -287,7 +323,7 @@ fun UserScriptStoreControl(
                 FilterChip(
                     selected = selectedSource == source,
                     onClick = { if (selectedSource != source) selectedSource = source },
-                    label = { Text("${source.label} · ${source.badge}") },
+                    label = { Text(source.label, maxLines = 1) },
                     modifier = Modifier.testTag("userscript_store_source_${source.name.lowercase()}")
                 )
             }

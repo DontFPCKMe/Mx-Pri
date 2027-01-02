@@ -23,7 +23,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -81,6 +80,8 @@ object SpeechTranscriptionRepository {
     private const val REFERER_VALUE = "https://myapp.jwznb.com"
     private const val MAX_AUDIO_BYTES = 15L * 1024L * 1024L
     private const val OFFICIAL_AUDIO_TO_TEXT_PATH = "/v1/msg/audio-to-text"
+    const val OFFICIAL_STT_RELAY_BOT_ID = "62518108"
+    private const val OFFICIAL_STT_RELAY_CHAT_TYPE = 3
 
     data class CustomSttApiConfig(
         val enabled: Boolean,
@@ -150,6 +151,12 @@ object SpeechTranscriptionRepository {
         )
     }
 
+    /**
+     * 对本地录音文件进行语音转文字：
+     * 1. 若开启自定义语音转文字 API，直接上传录音文件到自定义接口转写；
+     * 2. 默认走云湖官方通道：将语音消息发送到专用识别机器人（ID：62518108）并调用官方 SSE 接口识别，
+     *    不向当前会话发送或撤回任何消息。
+     */
     suspend fun transcribeLocalAudioFile(
         context: Context,
         audioFile: File,
@@ -166,135 +173,84 @@ object SpeechTranscriptionRepository {
         if (config.enabled && config.url.isNotBlank()) {
             return transcribeAudioFileWithCustomApi(audioFile, config)
         }
-        return transcribeLocalAudioFileWithOfficialChannel(
+        return transcribeLocalAudioViaRelayBot(
             context = appContext,
             audioFile = audioFile,
-            audioSeconds = audioSeconds.coerceAtLeast(1),
-            targetChatId = targetChatId,
-            targetChatType = targetChatType,
+            audioSeconds = audioSeconds,
             onPartialText = onPartialText
         )
     }
 
-    private suspend fun transcribeLocalAudioFileWithOfficialChannel(
+    /**
+     * 官方语音转文字方案：将本地录音上传后发送到 ID 为 62518108 的机器人会话，
+     * 再直接调用云湖官方 SSE `/v1/msg/audio-to-text` 接口流式识别。
+     */
+    private suspend fun transcribeLocalAudioViaRelayBot(
         context: Context,
         audioFile: File,
         audioSeconds: Int,
-        targetChatId: String,
-        targetChatType: Int,
         onPartialText: (String) -> Unit
     ): String {
-        val accountStorage = AccountStorage.getInstance(context)
-        val token = accountStorage.getCurrentToken().orEmpty()
-        val currentUserId = accountStorage.getCurrentUserId().orEmpty()
-
-        // 优先尝试系统端侧/本地音频流识别（无需发送任何临时消息）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val androidLocal = runCatching {
-                transcribeLocalFileWithAndroidAudioSource(context, audioFile)
-            }.getOrNull()
-            if (!androidLocal.isNullOrBlank()) {
-                return androidLocal
-            }
-        }
-
-        val validTargetChatId = targetChatId.trim()
-        val canUseCurrentConversation = token.isNotBlank() &&
-            validTargetChatId.isNotBlank() &&
-            validTargetChatId != currentUserId
-
-        if (canUseCurrentConversation) {
-            return transcribeLocalAudioViaYunhuOfficial(
-                context = context,
-                token = token,
-                targetChatId = validTargetChatId,
-                targetChatType = targetChatType,
-                audioFile = audioFile,
-                audioSeconds = audioSeconds,
-                onPartialText = onPartialText
-            )
-        }
-
+        val token = AccountStorage.getInstance(context).getCurrentToken().orEmpty()
         if (token.isBlank()) {
-            throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义语音转文字 API")
+            throw IllegalStateException("请先登录后使用云湖官方语音转文字，或在设置中配置自定义 API")
         }
-        throw IllegalStateException("当前会话不支持官方通道直接转写未发送录音，请先发送语音后长按转文字，或在设置中配置自定义语音转文字 API")
-    }
 
-    private suspend fun transcribeLocalAudioViaYunhuOfficial(
-        context: Context,
-        token: String,
-        targetChatId: String,
-        targetChatType: Int,
-        audioFile: File,
-        audioSeconds: Int,
-        onPartialText: (String) -> Unit
-    ): String = withContext(Dispatchers.IO) {
         val uploader = QiniuUploader(
             context = context,
             userToken = token,
-            uploadType = QiniuUploader.UPLOAD_TYPE_AUDIO
+            uploadType = 4
         )
-        val uploadResp = uploader.upload(audioFile.absolutePath).getOrElse { err ->
-            throw IllegalStateException("录音上传失败：${err.message ?: "请检查网络"}")
+        val upload = uploader.upload(input = audioFile.absolutePath).getOrElse { err ->
+            throw IllegalStateException("上传语音失败：${err.message ?: "请检查网络"}")
         }
 
-        val messageRepository = MessageRepository()
         val content = MessageContent(
-            audio = uploadResp.key,
-            audioTime = audioSeconds,
+            audio = upload.key,
+            audioTime = audioSeconds.coerceAtLeast(1),
             text = "",
-            media = uploadResp.toMessageMedia()
+            media = upload.toMessageMedia()
         )
-        val tempMsgId = messageRepository.sendMessage(
+        val messageRepository = MessageRepository()
+        val sentMsgId = messageRepository.sendMessage(
             token = token,
-            chatId = targetChatId,
-            chatType = targetChatType,
+            chatId = OFFICIAL_STT_RELAY_BOT_ID,
+            chatType = OFFICIAL_STT_RELAY_CHAT_TYPE,
             content = content,
             contentType = MessageItem.CONTENT_TYPE_AUDIO
         ).getOrElse { err ->
-            val rawReason = err.message.orEmpty()
-            val friendly = when {
-                rawReason.contains("好友") || rawReason.contains("禁言") ->
-                    "当前会话限制发送语音，无法通过官方通道转文字，可在设置中配置自定义语音转文字 API"
-                rawReason.isNotBlank() -> "官方语音转文字通道请求失败：$rawReason"
-                else -> "官方语音转文字通道请求失败，请稍后重试"
-            }
-            throw IllegalStateException(friendly)
+            throw IllegalStateException(
+                "发送语音到识别机器人（$OFFICIAL_STT_RELAY_BOT_ID）失败：${err.message ?: "请稍后重试"}"
+            )
         }
 
-        try {
-            try {
-                transcribeWithYunhuOfficialApi(
-                    token = token,
-                    chatType = targetChatType,
-                    chatId = targetChatId,
-                    msgId = tempMsgId,
-                    onPartialText = onPartialText
-                )
-            } catch (firstErr: CancellationException) {
-                throw firstErr
-            } catch (_: Exception) {
-                delay(350L)
-                transcribeWithYunhuOfficialApi(
-                    token = token,
-                    chatType = targetChatType,
-                    chatId = targetChatId,
-                    msgId = tempMsgId,
-                    onPartialText = onPartialText
-                )
-            }
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) {
-                runCatching {
-                    messageRepository.recallMessage(
-                        token = token,
-                        msgId = tempMsgId,
-                        chatId = targetChatId,
-                        chatType = targetChatType
-                    )
-                }.let { }
-            }
+        var receivedAnyPartial = false
+        val wrappedPartial: (String) -> Unit = { partial ->
+            if (partial.isNotBlank()) receivedAnyPartial = true
+            onPartialText(partial)
+        }
+
+        return try {
+            transcribeWithYunhuOfficialApi(
+                token = token,
+                chatType = OFFICIAL_STT_RELAY_CHAT_TYPE,
+                chatId = OFFICIAL_STT_RELAY_BOT_ID,
+                msgId = sentMsgId,
+                onPartialText = wrappedPartial
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (firstErr: Exception) {
+            if (receivedAnyPartial) throw firstErr
+            // 服务端刚落库可能存在短暂延迟，重试一次
+            delay(450L)
+            transcribeWithYunhuOfficialApi(
+                token = token,
+                chatType = OFFICIAL_STT_RELAY_CHAT_TYPE,
+                chatId = OFFICIAL_STT_RELAY_BOT_ID,
+                msgId = sentMsgId,
+                onPartialText = onPartialText
+            )
         }
     }
 
@@ -708,7 +664,8 @@ object SpeechTranscriptionRepository {
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private suspend fun transcribeLocalFileWithAndroidAudioSource(
         context: Context,
-        audioFile: File
+        audioFile: File,
+        onPartialText: (String) -> Unit = {}
     ): String {
         val isOnDevice = runCatching {
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
@@ -718,7 +675,7 @@ object SpeechTranscriptionRepository {
         }.getOrDefault(false)
 
         if (!isOnDevice && !isStandard) {
-            throw IllegalStateException("当前系统未安装支持音频转写的官方语音识别服务")
+            throw IllegalStateException("当前系统未安装本地语音识别服务，请使用「实时语音转文字」或在设置中配置自定义 API")
         }
 
         var decodedPcm: DecodedPcmInfo? = null
@@ -733,7 +690,8 @@ object SpeechTranscriptionRepository {
                     recognizePcmFileOnce(
                         context = context,
                         pcmInfo = decodedPcm,
-                        preferOnDevice = true
+                        preferOnDevice = true,
+                        onPartialText = onPartialText
                     )
                 }.getOrNull()
                 if (!onDeviceResult.isNullOrBlank()) {
@@ -745,7 +703,8 @@ object SpeechTranscriptionRepository {
                 val standardResult = recognizePcmFileOnce(
                     context = context,
                     pcmInfo = decodedPcm,
-                    preferOnDevice = false
+                    preferOnDevice = false,
+                    onPartialText = onPartialText
                 )
                 if (standardResult.isNotBlank()) {
                     return standardResult
@@ -762,7 +721,8 @@ object SpeechTranscriptionRepository {
     private suspend fun recognizePcmFileOnce(
         context: Context,
         pcmInfo: DecodedPcmInfo,
-        preferOnDevice: Boolean
+        preferOnDevice: Boolean,
+        onPartialText: (String) -> Unit = {}
     ): String {
         val pipe = ParcelFileDescriptor.createPipe()
         val readPfd = pipe[0]
@@ -841,6 +801,7 @@ object SpeechTranscriptionRepository {
                                     ?.trim()
                                 if (!partial.isNullOrEmpty()) {
                                     latestPartial = partial
+                                    onPartialText(partial)
                                 }
                             }
 

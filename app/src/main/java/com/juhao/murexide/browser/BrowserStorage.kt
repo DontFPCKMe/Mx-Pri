@@ -627,8 +627,9 @@ internal object BrowserNetworkFetcher {
             if (currentUrl.scheme != "https" && currentUrl.scheme != "http") {
                 return Result.failure(IllegalArgumentException("仅支持 http 或 https 链接"))
             }
-            if (!isPublicHttpHost(currentUrl)) {
-                return Result.failure(IllegalArgumentException("出于安全限制，不允许访问本机或内网地址"))
+            val hostCheckError = validatePublicHttpHost(currentUrl)
+            if (hostCheckError != null) {
+                return Result.failure(IllegalArgumentException(hostCheckError))
             }
 
             val request = Request.Builder()
@@ -689,18 +690,66 @@ internal object BrowserNetworkFetcher {
         return Result.failure(IllegalStateException("重定向次数过多"))
     }
 
-    private fun isPublicHttpHost(url: HttpUrl): Boolean {
-        val host = url.host.lowercase()
-        if (host.isBlank() || host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
-            return false
+    private fun validatePublicHttpHost(url: HttpUrl): String? {
+        val host = url.host.lowercase().trim()
+        if (host.isBlank() ||
+            host == "localhost" ||
+            host == "ip6-localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".home.arpa")
+        ) {
+            return "出于安全限制，不允许访问本机或内网地址"
         }
-        return runCatching {
-            val addresses = InetAddress.getAllByName(host)
-            addresses.isNotEmpty() && addresses.none { isRestrictedAddress(it) }
-        }.getOrDefault(false)
+
+        val isIpLiteral = isIpAddressLiteral(host)
+        val addresses = try {
+            InetAddress.getAllByName(host)
+        } catch (_: Exception) {
+            return "域名解析失败，请检查网络连接或切换数据源"
+        }
+        if (addresses.isEmpty()) {
+            return "域名解析失败，请检查网络连接或切换数据源"
+        }
+
+        val blocked = addresses.any { addr ->
+            if (isIpLiteral) {
+                isRestrictedAddressStrict(addr)
+            } else {
+                // 对公网域名允许 Android VPN Fake-IP 段（198.18.0.0/15、100.64.0.0/10、fc00::/7），
+                // 避免 Clash / Mihomo / Sing-box 等代理环境下被误判为内网地址。
+                isRestrictedAddressForDomain(addr)
+            }
+        }
+        return if (blocked) "出于安全限制，不允许访问本机或内网地址" else null
     }
 
-    private fun isRestrictedAddress(addr: InetAddress): Boolean {
+    private fun isIpAddressLiteral(host: String): Boolean {
+        val bare = host.removePrefix("[").removeSuffix("]")
+        if (bare.contains(':')) return true
+        val parts = bare.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.all { it.isDigit() } && (part.toIntOrNull() in 0..255)
+        }
+    }
+
+    private fun isRestrictedAddressStrict(addr: InetAddress): Boolean {
+        if (isRestrictedAddressForDomain(addr)) return true
+        val bytes = addr.address
+        if (addr is Inet4Address && bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 100 && b1 in 64..127) return true
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
+        } else if (addr is Inet6Address && bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return true
+        }
+        return false
+    }
+
+    private fun isRestrictedAddressForDomain(addr: InetAddress): Boolean {
         if (addr.isAnyLocalAddress ||
             addr.isLoopbackAddress ||
             addr.isLinkLocalAddress ||
@@ -712,13 +761,7 @@ internal object BrowserNetworkFetcher {
         val bytes = addr.address
         if (addr is Inet4Address && bytes.size == 4) {
             val b0 = bytes[0].toInt() and 0xFF
-            val b1 = bytes[1].toInt() and 0xFF
             if (b0 == 0 || b0 >= 240) return true
-            if (b0 == 100 && b1 in 64..127) return true
-            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
-        } else if (addr is Inet6Address && bytes.size == 16) {
-            val b0 = bytes[0].toInt() and 0xFF
-            if ((b0 and 0xFE) == 0xFC) return true
         }
         return false
     }

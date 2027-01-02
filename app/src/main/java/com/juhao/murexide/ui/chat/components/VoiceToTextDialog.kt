@@ -1,12 +1,14 @@
 package com.juhao.murexide.ui.chat.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -16,8 +18,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +82,7 @@ import com.juhao.murexide.datastore.SettingsStorage
 import com.juhao.murexide.repository.SpeechTranscriptionRepository
 import com.juhao.murexide.ui.components.rememberSyncedTextFieldState
 import com.juhao.murexide.ui.icons.AppIcons
+import com.juhao.murexide.ui.settings.SettingsActivity
 import com.juhao.murexide.utils.VoiceRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -105,15 +110,18 @@ internal fun buildOfficialRecognizeSpeechIntent(): Intent {
 }
 
 /**
- * 语音转文字启动器（用于全屏编辑等场景）：
- * 统一打开内置录音面板，录音结束后点击「转文字」即可按当前通道（云湖官方通道或自定义 API）转写。
+ * 语音转文字启动器（用于聊天输入框与全屏编辑）：
+ * - 默认走云湖官方通道：用户说完话后将语音发送到专用识别机器人（62518108）并调用官方 SSE 接口实时转写，绝不打扰当前会话；
+ * - 开启自定义 STT API 时：本地录音后直接上传至自定义接口转写。
  */
 @Composable
 internal fun rememberOfficialVoiceToTextLauncher(
-    onInsertText: (String) -> Unit
+    onInsertText: (String) -> Unit,
+    onSendText: ((String) -> Unit)? = null
 ): () -> Unit {
     val context = LocalContext.current
     val currentOnInsertText by rememberUpdatedState(onInsertText)
+    val currentOnSendText by rememberUpdatedState(onSendText)
     var showSheet by remember { mutableStateOf(false) }
 
     val settingsStorage = remember(context.applicationContext) {
@@ -127,6 +135,7 @@ internal fun rememberOfficialVoiceToTextLauncher(
         VoiceToTextSheet(
             useCustomApi = useCustomApi,
             onInsertText = { text -> currentOnInsertText(text) },
+            onSendText = currentOnSendText,
             onDismiss = { showSheet = false }
         )
     }
@@ -141,6 +150,7 @@ internal fun rememberOfficialVoiceToTextLauncher(
 internal fun VoiceToTextSheet(
     useCustomApi: Boolean = false,
     onInsertText: (String) -> Unit,
+    onSendText: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -165,14 +175,18 @@ internal fun VoiceToTextSheet(
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var recordedFile by remember { mutableStateOf<File?>(null) }
     var recordedSeconds by remember { mutableIntStateOf(0) }
+    var transcribeJob by remember { mutableStateOf<Job?>(null) }
+
     var rmsDb by remember { mutableFloatStateOf(0f) }
-    var statusMessage by remember { mutableStateOf("准备录音…") }
+    var statusMessage by remember { mutableStateOf("准备开始录音…") }
     var isErrorStatus by remember { mutableStateOf(false) }
     var recognizedText by remember { mutableStateOf("") }
     var partialText by remember { mutableStateOf("") }
-    var transcribeJob by remember { mutableStateOf<Job?>(null) }
 
     val channelLabel = if (useCustomApi) "自定义 API" else "官方通道"
+    val canSystemActivityFallback = remember(context) {
+        buildOfficialRecognizeSpeechIntent().resolveActivity(context.packageManager) != null
+    }
 
     val recognizedTextState = rememberSyncedTextFieldState(recognizedText) {
         recognizedText = it
@@ -180,6 +194,31 @@ internal fun VoiceToTextSheet(
 
     val recorder = remember(context.applicationContext) {
         VoiceRecorder(context.applicationContext)
+    }
+
+    fun appendRecognizedSegment(segment: String) {
+        val cleaned = segment.trim()
+        if (cleaned.isEmpty()) return
+        recognizedText = if (recognizedText.isBlank()) cleaned else "$recognizedText$cleaned"
+    }
+
+    val systemVoiceActivityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val best = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+            if (!best.isNullOrEmpty()) {
+                appendRecognizedSegment(best)
+                isErrorStatus = false
+                statusMessage = "识别完成，可继续录音、编辑或直接发送"
+            } else {
+                isErrorStatus = true
+                statusMessage = "未识别到有效语音内容"
+            }
+        }
     }
 
     fun deleteRecordedFile() {
@@ -200,7 +239,7 @@ internal fun VoiceToTextSheet(
         }
     }
 
-    fun startRecording() {
+    fun startVoiceRecording() {
         if (!hasAudioPermission || isTranscribing || isRecording) return
         deleteRecordedFile()
         partialText = ""
@@ -211,7 +250,7 @@ internal fun VoiceToTextSheet(
             if (started) {
                 recordingSeconds = 0
                 isRecording = true
-                statusMessage = "正在录音（0s），说完后点击「结束录音」"
+                statusMessage = "正在录音（0s），说完后点击「结束并转文字」"
             } else {
                 isRecording = false
                 isErrorStatus = true
@@ -220,7 +259,54 @@ internal fun VoiceToTextSheet(
         }
     }
 
-    fun finishRecording() {
+    fun transcribeRecordedAudio(targetFile: File? = recordedFile, seconds: Int = recordedSeconds) {
+        val audioFile = targetFile ?: return
+        if (!audioFile.exists() || isTranscribing) return
+        isTranscribing = true
+        isErrorStatus = false
+        partialText = ""
+        statusMessage = if (useCustomApi) {
+            "正在通过自定义 API 识别语音…"
+        } else {
+            "正在发送至识别机器人（${SpeechTranscriptionRepository.OFFICIAL_STT_RELAY_BOT_ID}）并转写…"
+        }
+        transcribeJob?.cancel()
+        transcribeJob = scope.launch {
+            try {
+                val text = SpeechTranscriptionRepository.transcribeLocalAudioFile(
+                    context = context,
+                    audioFile = audioFile,
+                    audioSeconds = seconds.coerceAtLeast(1),
+                    onPartialText = { partial ->
+                        partialText = partial
+                        if (partial.isNotBlank()) {
+                            statusMessage = "${channelLabel}实时转写中…"
+                        }
+                    }
+                ).trim()
+                partialText = ""
+                if (text.isNotEmpty()) {
+                    appendRecognizedSegment(text)
+                    isErrorStatus = false
+                    statusMessage = "识别完成，可继续录音、编辑或直接发送"
+                    deleteRecordedFile()
+                } else {
+                    isErrorStatus = true
+                    statusMessage = "未识别到有效文字内容，可点击「重试转写」"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                partialText = ""
+                isErrorStatus = true
+                statusMessage = e.message?.takeIf { it.isNotBlank() } ?: "语音转文字失败"
+            } finally {
+                isTranscribing = false
+            }
+        }
+    }
+
+    fun finishRecordingAndTranscribe() {
         if (!isRecording && !recorder.isRecording) return
         isRecording = false
         rmsDb = 0f
@@ -236,52 +322,7 @@ internal fun VoiceToTextSheet(
             val (audioFile, seconds) = recorded
             recordedFile = audioFile
             recordedSeconds = seconds
-            isErrorStatus = false
-            statusMessage = "录音已结束（${seconds}s），点击「转文字」通过${channelLabel}识别"
-        }
-    }
-
-    fun transcribeRecordedAudio() {
-        val audioFile = recordedFile ?: return
-        if (!audioFile.exists() || isTranscribing) return
-        isTranscribing = true
-        isErrorStatus = false
-        partialText = ""
-        statusMessage = "正在通过${channelLabel}转文字…"
-        transcribeJob?.cancel()
-        transcribeJob = scope.launch {
-            try {
-                val text = SpeechTranscriptionRepository.transcribeLocalAudioFile(
-                    context = context,
-                    audioFile = audioFile,
-                    audioSeconds = recordedSeconds.coerceAtLeast(1),
-                    onPartialText = { partial ->
-                        partialText = partial
-                    }
-                ).trim()
-                partialText = ""
-                if (text.isNotEmpty()) {
-                    recognizedText = if (recognizedText.isBlank()) {
-                        text
-                    } else {
-                        "$recognizedText$text"
-                    }
-                    isErrorStatus = false
-                    statusMessage = "识别完成，可编辑、继续录音或直接插入"
-                    deleteRecordedFile()
-                } else {
-                    isErrorStatus = true
-                    statusMessage = "未识别到有效文字内容，可点击「转文字」重试"
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                partialText = ""
-                isErrorStatus = true
-                statusMessage = e.message?.takeIf { it.isNotBlank() } ?: "语音转文字失败"
-            } finally {
-                isTranscribing = false
-            }
+            transcribeRecordedAudio(audioFile, seconds)
         }
     }
 
@@ -299,11 +340,12 @@ internal fun VoiceToTextSheet(
 
     LaunchedEffect(isRecording) {
         if (isRecording) {
-            rmsDb = 6.5f
             while (isActive) {
                 recordingSeconds = recorder.elapsedSeconds()
-                statusMessage = "正在录音（${recordingSeconds}s），说完后点击「结束录音」"
-                delay(400L)
+                val sampled = withContext(Dispatchers.IO) { recorder.sampleAmplitudeLevel() }
+                rmsDb = sampled.coerceAtLeast(1.8f)
+                statusMessage = "正在录音（${recordingSeconds}s），说完后点击「结束并转文字」"
+                delay(120L)
             }
         } else {
             rmsDb = 0f
@@ -324,8 +366,8 @@ internal fun VoiceToTextSheet(
     LaunchedEffect(hasAudioPermission) {
         if (!hasAudioPermission) {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (!isRecording && recordedFile == null && !isTranscribing) {
-            startRecording()
+        } else if (!isRecording && recordedFile == null && !isTranscribing && recognizedText.isBlank()) {
+            startVoiceRecording()
         }
     }
 
@@ -378,6 +420,22 @@ internal fun VoiceToTextSheet(
                     onClick = {
                         cancelAllOnClose()
                         onDismiss()
+                        context.startActivity(
+                            Intent(context, SettingsActivity::class.java).putExtra("page", 13)
+                        )
+                    },
+                    modifier = Modifier.testTag("voice_to_text_settings_button")
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Tune,
+                        contentDescription = "语音转文字设置",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        cancelAllOnClose()
+                        onDismiss()
                     },
                     modifier = Modifier.testTag("voice_to_text_close_button")
                 ) {
@@ -388,7 +446,7 @@ internal fun VoiceToTextSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             if (!hasAudioPermission) {
                 Surface(
@@ -451,35 +509,86 @@ internal fun VoiceToTextSheet(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                VoiceWaveformVisualizer(
-                    isListening = isRecording,
-                    rmsDb = rmsDb
-                )
-
-                if (partialText.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
+                if (isErrorStatus) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = partialText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
+                        if (canSystemActivityFallback) {
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        systemVoiceActivityLauncher.launch(buildOfficialRecognizeSpeechIntent())
+                                    }
+                                },
+                                modifier = Modifier.testTag("voice_to_text_system_dialog_button")
+                            ) {
+                                Text("系统语音")
+                            }
+                        }
+                        if (!useCustomApi) {
+                            TextButton(
+                                onClick = {
+                                    cancelAllOnClose()
+                                    onDismiss()
+                                    context.startActivity(
+                                        Intent(context, SettingsActivity::class.java).putExtra("page", 13)
+                                    )
+                                },
+                                modifier = Modifier.testTag("voice_to_text_open_api_config_button")
+                            ) {
+                                Text("配置自定义 API")
+                            }
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                VoiceWaveformVisualizer(
+                    isListening = isRecording || isTranscribing,
+                    isTranscribing = isTranscribing,
+                    rmsDb = if (isTranscribing) 5.5f else rmsDb
+                )
+
+                AnimatedVisibility(
+                    visible = isTranscribing || partialText.isNotBlank(),
+                    enter = expandVertically(spring(dampingRatio = 0.84f)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (isTranscribing) {
+                                TranscriptionShimmerStrip(
+                                    primaryColor = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                )
+                            }
+                            if (partialText.isNotBlank()) {
+                                Text(
+                                    text = partialText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 OutlinedTextField(
                     state = recognizedTextState,
                     placeholder = {
-                        Text("识别结果会显示在这里，支持直接修改后再插入...")
+                        Text("识别结果会显示在这里，可直接编辑、填入或发送…")
                     },
                     lineLimits = TextFieldLineLimits.MultiLine(
                         minHeightInLines = 3,
@@ -491,25 +600,24 @@ internal fun VoiceToTextSheet(
                         .testTag("voice_to_text_result_field")
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 val hasPendingRecording = recordedFile != null
+                val combinedOutput = remember(recognizedText, partialText) {
+                    buildString {
+                        append(recognizedText.trim())
+                        if (partialText.isNotBlank()) {
+                            append(partialText.trim())
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (hasPendingRecording && !isRecording && !isTranscribing) {
-                        TextButton(
-                            onClick = { startRecording() },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("voice_to_text_rerecord_button")
-                        ) {
-                            Text("重录")
-                        }
-                    } else if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
+                    if (recognizedText.isNotEmpty() || partialText.isNotEmpty()) {
                         TextButton(
                             onClick = {
                                 recognizedText = ""
@@ -527,13 +635,13 @@ internal fun VoiceToTextSheet(
                     OutlinedButton(
                         onClick = {
                             when {
-                                isRecording -> finishRecording()
+                                isRecording -> finishRecordingAndTranscribe()
                                 hasPendingRecording -> transcribeRecordedAudio()
-                                else -> startRecording()
+                                else -> startVoiceRecording()
                             }
                         },
                         enabled = !isTranscribing,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .weight(1f)
@@ -545,7 +653,7 @@ internal fun VoiceToTextSheet(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("转文字中…")
+                            Text("识别中…")
                         } else {
                             AnimatedContent(
                                 targetState = Triple(isRecording, hasPendingRecording, recognizedText.isNotBlank()),
@@ -565,13 +673,13 @@ internal fun VoiceToTextSheet(
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = when {
-                                            recording -> "结束录音"
-                                            pendingFile -> "转文字"
-                                            hasText -> "继续录音"
-                                            else -> "开始录音"
+                                            recording -> "结束并转文字"
+                                            pendingFile -> "重试转写"
+                                            hasText -> "继续说话"
+                                            else -> "开始说话"
                                         }
                                     )
                                 }
@@ -579,37 +687,69 @@ internal fun VoiceToTextSheet(
                         }
                     }
 
-                    val combinedOutput = remember(recognizedText, partialText) {
-                        buildString {
-                            append(recognizedText.trim())
-                            if (partialText.isNotBlank()) {
-                                append(partialText.trim())
-                            }
+                    if (onSendText != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                cancelAllOnClose()
+                                if (combinedOutput.isNotBlank()) {
+                                    onInsertText(combinedOutput)
+                                }
+                                onDismiss()
+                            },
+                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("voice_to_text_insert_button")
+                        ) {
+                            Text("填入")
                         }
-                    }
-
-                    Button(
-                        onClick = {
-                            cancelAllOnClose()
-                            if (combinedOutput.isNotBlank()) {
-                                onInsertText(combinedOutput)
-                            }
-                            onDismiss()
-                        },
-                        enabled = combinedOutput.isNotBlank() && !isTranscribing,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .weight(1f)
-                            .testTag("voice_to_text_insert_button")
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.Check,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("插入文本")
+                        Button(
+                            onClick = {
+                                cancelAllOnClose()
+                                if (combinedOutput.isNotBlank()) {
+                                    onSendText(combinedOutput)
+                                }
+                                onDismiss()
+                            },
+                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("voice_to_text_send_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("发送")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                cancelAllOnClose()
+                                if (combinedOutput.isNotBlank()) {
+                                    onInsertText(combinedOutput)
+                                }
+                                onDismiss()
+                            },
+                            enabled = combinedOutput.isNotBlank() && !isTranscribing,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .weight(1f)
+                                .testTag("voice_to_text_insert_button")
+                        ) {
+                            Icon(
+                                imageVector = AppIcons.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("插入文本")
+                        }
                     }
                 }
             }
@@ -622,6 +762,7 @@ internal fun VoiceToTextSheet(
 @Composable
 private fun VoiceWaveformVisualizer(
     isListening: Boolean,
+    isTranscribing: Boolean = false,
     rmsDb: Float
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "voice_wave_pulse")
@@ -673,7 +814,7 @@ private fun VoiceWaveformVisualizer(
                 modifier = Modifier.size(48.dp)
             ) {
                 Icon(
-                    imageVector = if (isListening) AppIcons.Mic else AppIcons.GraphicEq,
+                    imageVector = if (isListening && !isTranscribing) AppIcons.Mic else AppIcons.GraphicEq,
                     contentDescription = null,
                     tint = if (isListening) {
                         MaterialTheme.colorScheme.primary

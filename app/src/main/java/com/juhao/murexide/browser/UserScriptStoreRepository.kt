@@ -87,7 +87,9 @@ object UserScriptStoreRepository {
                     if (id.isBlank()) continue
                     val name = obj.optString("name").trim().ifBlank { "未命名脚本 #$id" }
                     val description = obj.optString("description").trim()
-                    val author = obj.optString("username").trim().ifBlank { "ScriptCat 作者" }
+                    val author = obj.optString("username").trim()
+                        .ifBlank { obj.optString("author").trim() }
+                        .ifBlank { "ScriptCat 作者" }
                     val scriptObj = obj.optJSONObject("script")
                     val version = scriptObj?.optString("version")?.trim()?.takeIf { it.isNotBlank() }
                         ?: obj.optString("version").trim().ifBlank { "1.0" }
@@ -97,6 +99,11 @@ object UserScriptStoreRepository {
                     val scoreNum = obj.optInt("score_num", 0)
                     val normalizedScore = if (scoreNum > 0 && rawScore > 5.0) rawScore / scoreNum else rawScore
                     val updateSec = obj.optLong("updatetime", obj.optLong("createtime", 0L))
+                    val updatedLabel = if (updateSec > 0L) {
+                        formatEpochSeconds(updateSec)
+                    } else {
+                        obj.optString("updated_at").trim().take(10).ifBlank { "近期更新" }
+                    }
                     val safeSlug = urlEncode(name.take(48).replace("/", "_"))
                     val codeUrl = "https://scriptcat.org/scripts/code/$id/$safeSlug.user.js"
                     val homepageUrl = "https://scriptcat.org/zh-CN/script-show-page/$id"
@@ -111,7 +118,7 @@ object UserScriptStoreRepository {
                             dailyInstalls = todayInstalls,
                             totalInstalls = totalInstalls,
                             ratingScore = normalizedScore,
-                            updatedLabel = formatEpochSeconds(updateSec),
+                            updatedLabel = updatedLabel,
                             homepageUrl = homepageUrl,
                             codeUrl = codeUrl,
                             source = UserScriptStoreSource.SCRIPTCAT
@@ -134,13 +141,16 @@ object UserScriptStoreRepository {
         customMirrorPrefix: String
     ): Result<StoreScriptPageResult> {
         val sortParam = when (sort) {
-            UserScriptStoreSort.POPULAR -> "daily_installs"
+            UserScriptStoreSort.POPULAR -> null
             UserScriptStoreSort.INSTALLS -> "total_installs"
             UserScriptStoreSort.RATING -> "ratings"
             UserScriptStoreSort.UPDATED -> "updated"
         }
         val querySuffix = buildString {
-            append("/zh-CN/scripts.json?page=$page&sort=$sortParam")
+            append("/zh-CN/scripts.json?page=$page")
+            if (sortParam != null) {
+                append("&sort=").append(sortParam)
+            }
             val trimmed = query.trim()
             if (trimmed.isNotEmpty()) {
                 append("&q=").append(urlEncode(trimmed))

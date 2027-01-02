@@ -94,6 +94,7 @@ fun VoiceRecordingBar(
     onCancel: () -> Unit,
     onSend: () -> Unit,
     onPickVoiceFile: () -> Unit = {},
+    onOpenSttSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -319,34 +320,52 @@ fun VoiceRecordingBar(
                                 .fillMaxWidth()
                                 .testTag("voice_recording_error_card")
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 4.dp)
                             ) {
-                                Icon(
-                                    imageVector = AppIcons.Warning,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = transcriptionError?.takeIf { it.isNotBlank() } ?: "语音转文字失败",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(vertical = 6.dp),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                TextButton(
-                                    onClick = onTranscribeRecorded,
-                                    modifier = Modifier.testTag("voice_recording_retry_transcribe_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("重试")
+                                    Icon(
+                                        imageVector = AppIcons.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = transcriptionError?.takeIf { it.isNotBlank() } ?: "语音转文字失败",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(vertical = 4.dp),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (onOpenSttSettings != null && !useCustomSttApi) {
+                                        TextButton(
+                                            onClick = onOpenSttSettings,
+                                            modifier = Modifier.testTag("voice_recording_open_stt_settings_button")
+                                        ) {
+                                            Text("配置 API")
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = onTranscribeRecorded,
+                                        modifier = Modifier.testTag("voice_recording_retry_transcribe_button")
+                                    ) {
+                                        Text("重试")
+                                    }
                                 }
                             }
                         }

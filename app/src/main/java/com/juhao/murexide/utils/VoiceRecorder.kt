@@ -117,6 +117,17 @@ class VoiceRecorder(private val context: Context) {
         return ((System.currentTimeMillis() - startMillis) / 1000L).toInt().coerceAtLeast(0)
     }
 
+    /** 采样当前麦克风音量并映射到 0f..12f，用于实时波形动画。 */
+    fun sampleAmplitudeLevel(): Float {
+        if (!recording) return 0f
+        return runCatching {
+            executor.submit(Callable<Float> {
+                val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                if (amp <= 0) 0f else ((amp.toFloat() / 16000f).coerceIn(0f, 1f) * 12f)
+            }).get()
+        }.getOrDefault(0f)
+    }
+
     /** 停止并释放录音器，删除未使用的文件。 */
     fun release() {
         try {

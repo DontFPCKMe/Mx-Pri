@@ -7,6 +7,7 @@ import com.juhao.murexide.ui.icons.AutoMirroredIcon
 
 import android.Manifest
 import android.content.ClipData
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -95,6 +96,8 @@ import com.juhao.murexide.ui.chat.components.InstructionFormDialog
 import com.juhao.murexide.ui.chat.components.UploadProgressBar
 import androidx.compose.ui.text.TextRange
 import com.juhao.murexide.ui.chat.components.VoiceRecordingBar
+import com.juhao.murexide.ui.chat.components.rememberOfficialVoiceToTextLauncher
+import com.juhao.murexide.ui.settings.SettingsActivity
 import com.juhao.murexide.ui.chat.components.ScreenshotBottomSheet
 import com.juhao.murexide.ui.chat.components.GroupMemberSheet
 import com.juhao.murexide.datastore.SettingsStorage
@@ -226,7 +229,31 @@ private fun ChatComposer(
     onSwitchAccount: (UserAccount) -> Unit,
     placeholder: String = ""
 ) {
+    val context = LocalContext.current
     val composerState by viewModel.composerState.collectAsStateWithLifecycle()
+    val launchLiveVoiceToText = rememberOfficialVoiceToTextLauncher(
+        onInsertText = { dictated ->
+            val selection = TextRange(
+                start = composerState.selectionStart.coerceIn(0, composerState.text.length),
+                end = composerState.selectionEnd.coerceIn(0, composerState.text.length)
+            )
+            val replaced = MentionUtils.replaceRange(
+                text = composerState.text,
+                mentions = composerState.mentions,
+                selection = selection,
+                replacement = dictated
+            )
+            viewModel.updateInputText(
+                text = replaced.text,
+                mentions = replaced.mentions,
+                selectionStart = replaced.selection.start,
+                selectionEnd = replaced.selection.end
+            )
+        },
+        onSendText = { dictated ->
+            onSendTranscribedText(dictated)
+        }
+    )
     when {
         voiceRecordingPhase != VoiceRecordingPhase.IDLE -> {
             VoiceRecordingBar(
@@ -262,7 +289,12 @@ private fun ChatComposer(
                 onSendTranscribedText = onSendTranscribedText,
                 onCancel = onCancelRecording,
                 onSend = onSendRecording,
-                onPickVoiceFile = onPickVoiceFile
+                onPickVoiceFile = onPickVoiceFile,
+                onOpenSttSettings = {
+                    context.startActivity(
+                        Intent(context, SettingsActivity::class.java).putExtra("page", 13)
+                    )
+                }
             )
         }
         else -> {
@@ -291,7 +323,7 @@ private fun ChatComposer(
                 isInstructionPanelVisible = isInstructionPanelVisible,
                 onInstructionClick = onInstructionClick,
                 onVoiceClick = onVoiceClick,
-                onVoiceToTextClick = onVoiceToTextClick,
+                onVoiceToTextClick = launchLiveVoiceToText,
                 onOpenFullScreen = onOpenFullScreen,
                 mentions = composerState.mentions,
                 onMentionTriggered = { position ->

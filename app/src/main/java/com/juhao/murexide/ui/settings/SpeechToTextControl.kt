@@ -183,7 +183,7 @@ fun SpeechToTextControl(
                 subtitle = if (sttEnabled) {
                     "已启用：语音消息「转文字」与聊天录音「转文字」均使用下方自定义 API"
                 } else {
-                    "未启用：默认使用云湖官方通道（语音消息可直接转文字，麦克风录音结束后点击「转文字」即可）；开启后统一接入兼容 OpenAI /v1/audio/transcriptions 的自定义 API"
+                    "未启用：默认使用云湖官方通道（本地录音说完后发送至识别机器人 62518108 进行官方流式转写，不打扰当前会话）；开启后统一接入兼容 OpenAI /v1/audio/transcriptions 的自定义 API"
                 },
                 checked = sttEnabled,
                 onCheckedChange = { checked ->
